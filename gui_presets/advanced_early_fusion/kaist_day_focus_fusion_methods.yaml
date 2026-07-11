@@ -60,6 +60,25 @@ export:
 
   # Legend label overrides applied at export time (both scatter and PR curve).
   labels:
+    # Exact final-label overrides (keys from the render log)
+    "PCA (N=5)": "PCA"
+    "PCA (N=9)": "PCA"
+    "FA (N=5)": "FA"
+    "FA (N=9)": "FA"
+    "WAVELET (N=5)": "Wavelet mean"
+    "WAVELET (N=9)": "Wavelet mean"
+    "WAVELET_MAX (N=5)": "Wavelet max"
+    "WAVELET_MAX (N=9)": "Wavelet max"
+    "CURVELET (N=5)": "Curvelet mean"
+    "CURVELET (N=9)": "Curvelet mean"
+    "CURVELET_MAX (N=5)": "Curvelet max"
+    "CURVELET_MAX (N=9)": "Curvelet max"
+    "SSIM_V2 (N=5)": "SSIM"
+    "SSIM_V2 (N=9)": "SSIM"
+    "SUPERPIXEL (N=5)": "Superpixel"
+    "SUPERPIXEL (N=9)": "Superpixel"
+    "SOBEL_WEIGHTED (N=5)": "Sobel"
+    "SOBEL_WEIGHTED (N=9)": "Sobel"
     "SSIM_V2": "SSIM"
     "CURVELET": "Curvelet"
     "CURVELET_MAX": "Curvelet Max"

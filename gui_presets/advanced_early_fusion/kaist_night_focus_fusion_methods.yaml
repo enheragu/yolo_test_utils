@@ -21,7 +21,9 @@ selection:
     - rgb_equalization/variance_kaist_fa_night
     - th_equalization/variance_kaist_superpixel_night
     - no_equalization/variance_kaist_pca_night
-    - th_equalization/variance_kaist_wavelet_max_night
+    # wavelet_max th_eq was selected from pre seed-fix data (0.80); with the
+    # valid replications that cell collapses (~0.33) and its best condition is no_eq.
+    - no_equalization/variance_kaist_wavelet_max_night
     - th_equalization/variance_kaist_ssim_v2_night
     - th_equalization/variance_kaist_curvelet_night
     - variance_compare/PR Curve
@@ -46,6 +48,19 @@ export:
   filename: kaist_night_focus
 
   labels:
+    # Exact final-label overrides (keys from the render log)
+    "PCA (N=2)": "PCA (no eq.)"
+    "PCA (N=5)": "PCA (no eq.)"
+    "FA": "FA (visible eq.)"
+    "FA (N=5)": "FA (visible eq.)"
+    "CURVELET (N=3)": "Curvelet mean (thermal eq.)"
+    "CURVELET (N=5)": "Curvelet mean (thermal eq.)"
+    "SSIM_V2 (N=3)": "SSIM (thermal eq.)"
+    "SSIM_V2 (N=5)": "SSIM (thermal eq.)"
+    "SUPERPIXEL (N=3)": "Superpixel (thermal eq.)"
+    "SUPERPIXEL (N=5)": "Superpixel (thermal eq.)"
+    "WAVELET_MAX (N=2)": "Wavelet max (no eq.)"
+    "WAVELET_MAX (N=10)": "Wavelet max (no eq.)"
     "SSIM_V2": "SSIM"
     "CURVELET": "Curvelet"
     "CURVELET_MAX": "Curvelet Max"

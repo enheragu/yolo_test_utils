@@ -29,12 +29,14 @@ from GUI.gui_config import set_export_mode, set_language
 from GUI.dataset_manager import DataSetHandler
 from GUI.train_compare_tab import TrainComparePlotter
 from GUI.variance_compare_tab import VarianceComparePlotter
+from GUI.csv_table_tab import CSVTablePlotter
 from GUI.preset_manager import load_preset
 
 
 TAB_CLASSES = {
     'train_compare':    TrainComparePlotter,
     'variance_compare': VarianceComparePlotter,
+    'csv_table':        CSVTablePlotter,
 }
 
 

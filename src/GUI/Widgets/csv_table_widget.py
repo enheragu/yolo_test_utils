@@ -23,6 +23,8 @@ from PyQt6.QtWidgets import (
 )
 
 from utils import log, bcolors
+import re
+from GUI.percentile_manager import PercentileManager
 from utils.log_utils import logTable
 from utils.log_utils import printDictKeys
 from .check_box_widget import DatasetCheckBoxWidget, GroupCheckBoxWidget, BestGroupCheckBoxWidget
@@ -132,6 +134,19 @@ class ColumnSelectorDialog(QDialog):
 
 
 TABLE_DECIMAL_PRECISION="{:.5f}"
+
+def _infer_condition(dataset, key):
+    """Last-resort day/night inference when parse_dataset_name failed:
+    look for a day/night token anywhere in the run key; LLVIP groups without
+    one are night by construction (the dataset has no daytime imagery)."""
+    hay = f"{dataset}/{key}".lower()
+    for token in ('night', 'day'):
+        if any(seg.startswith(token) or f"_{token}" in seg for seg in hay.split('/')):
+            return token
+    if 'llvip' in hay:
+        return 'night'
+    return "Unknown"
+
 
 class TrainCSVDataTable(QWidget):
     """
@@ -277,9 +292,27 @@ class TrainCSVDataTable(QWidget):
                 for key in checkbox_list.getChecked():
                     data[key] = self.dataset_handler[key]
             elif isinstance(checkbox_list, BestGroupCheckBoxWidget):
-                # getChecked() returns leaf trial keys (best per group), not group prefixes
-                for key in checkbox_list.getChecked():
-                    data[key] = self.dataset_handler[key]
+                mode = checkbox_list.getMode()
+                if mode and mode != 'best':
+                    # Non-best modes: synthesise per-group percentile data (normal
+                    # fit, same PercentileManager as the plot path) instead of the
+                    # best trial, so exported *_p90 tables match the p90 plots.
+                    # Cleanup is deferred to the end of load_table_data so that
+                    # labels/info of the synthetic keys stay resolvable meanwhile.
+                    percentile = int(mode.lstrip('p'))
+                    class_key = None
+                    if checkbox_list.class_selector is not None:
+                        class_key = checkbox_list.class_selector.currentText()
+                    self._percentile_mgr = PercentileManager()
+                    keys = self._percentile_mgr.inject_groups(
+                        checkbox_list.getCheckedGroups(), self.dataset_handler,
+                        percentile, class_key)
+                    for key in keys:
+                        data[key] = self.dataset_handler[key]
+                else:
+                    # getChecked() returns leaf trial keys (best per group), not group prefixes
+                    for key in checkbox_list.getChecked():
+                        data[key] = self.dataset_handler[key]
             elif isinstance(checkbox_list, GroupCheckBoxWidget):
                 for group in checkbox_list.getChecked():
                     keys = [key for key in self.dataset_handler.keys() if key.startswith(f"{group}/")]
@@ -317,14 +350,24 @@ class TrainCSVDataTable(QWidget):
         for key, data in self.getDataDictToPlot().items():
             if not data:
                 continue
+            # Synthetic percentile keys are '__pNN_<group>'; use the real group
+            # key for the N count and the Group Key column.
+            real_key = re.sub(r'^__p\d+_', '', key)
             try:
                 model = data['validation_best']['model'].split("/")[-1]
                 dataset = data['validation_best']['name'].split("/")[-1]
+                if dataset in ('None', 'none', ''):
+                    # Some re-validated runs lack the recorded dataset name;
+                    # the run key ('<eq>/<group>/<run_folder>') still encodes it.
+                    dataset = real_key.split('/')[-1]
                 _ds_name, method_type, parsed_condition = parse_dataset_name(dataset)
 
                 end_date_tag = data['train_data']['train_end_time']
                 for class_type, data_class in data['validation_best']['data'].items():
-                    if 'all' in class_type:
+                    # Skip the 'all' aggregate only when per-class entries exist.
+                    # Synthetic percentile entries carry a single class (usually
+                    # 'all'); without this guard their rows would be dropped.
+                    if 'all' in class_type and len(data['validation_best']['data']) > 1:
                         continue
 
                     date_tag = datetime.fromisoformat(end_date_tag).strftime('%Y-%m-%d_%H:%M:%S')
@@ -337,15 +380,15 @@ class TrainCSVDataTable(QWidget):
                         if 'night' in first:   condition = 'night'
                         elif 'day' in first:   condition = 'day'
                         elif 'all' in first:   condition = 'all'
-                        else:                  condition = "Unknown"
+                        else:                  condition = _infer_condition(dataset, real_key)
                     
                     # Get plot label and apply mapping
                     plot_label = info_dict.get(key, {}).get('label', model)
                     mapping = label_mappings.get(plot_label)
                     if isinstance(mapping, dict):
                         plot_label = mapping.get(get_language(), plot_label)
-                    if '/' in key:
-                        group = key.rsplit('/', 1)[0]
+                    if '/' in real_key:
+                        group = real_key if key != real_key else real_key.rsplit('/', 1)[0]
                         n = sum(1 for k in self.dataset_handler.keys() if k.startswith(f"{group}/"))
                         if n > 1:
                             plot_label = f"{plot_label} (N={n})"
@@ -372,7 +415,7 @@ class TrainCSVDataTable(QWidget):
                                     data['device_type'],
                                     date_tag,
                                     test_title,
-                                    key.split("/")[0]])
+                                    real_key.split("/")[0]])
             except KeyError as e:
                 log(f"[{self.__class__.__name__}] Key error problem generating CSV for {key}. Row wont be generated. Missing key in data dict: {e}", bcolors.ERROR)
                 self.dataset_handler.markAsIncomplete(key)
@@ -398,16 +441,20 @@ class TrainCSVDataTable(QWidget):
                 try:
                     bestfit_epoch_vec.append(data['train_data']['epoch_best_fit_index'])
                     train_duration_vec.append(data['train_data']['train_duration_h'])
-                    p_vec_vec.append(data_class.get('P', data_class.get(f"mP")))
-                    r_vec_vec.append(data_class.get('R', data_class.get(f"mR")))
-                    mAP50_vec.append(data_class['mAP50'])
-                    mAP50_95_vec.append(data_class['mAP50-95'])
                     mr_vec.append(data['pr_data_best']['mr'][0])
                     lamr_vec.append(data['pr_data_best']['lamr'][0])
                     fppi_vec.append(data['pr_data_best']['fppi'][0])
+                    # Per-run scalar metrics MUST be read inside the class loop:
+                    # reading them from the enclosing scope reused the data_class
+                    # of the previous iteration (or previous group), corrupting
+                    # every averaged P/R/mAP value with shifted samples.
                     for class_type, data_class in data['validation_best']['data'].items():
                         if 'all' in class_type:
                             continue
+                        p_vec_vec.append(data_class.get('P', data_class.get(f"mP")))
+                        r_vec_vec.append(data_class.get('R', data_class.get(f"mR")))
+                        mAP50_vec.append(data_class['mAP50'])
+                        mAP50_95_vec.append(data_class['mAP50-95'])
                         instances_vec.append(data_class['Instances'])
 
                 except KeyError as e:
@@ -416,6 +463,9 @@ class TrainCSVDataTable(QWidget):
 
             model = data['validation_best']['model'].split("/")[-1]
             dataset = data['validation_best']['name'].split("/")[-1]
+            if dataset in ('None', 'none', '') and keys:
+                # Same fallback as above: recover the name from the run key.
+                dataset = keys[-1].split('/')[-1]
             _ds_name, method_type, parsed_condition = parse_dataset_name(dataset)
 
             for class_type, data_class in data['validation_best']['data'].items():
@@ -431,7 +481,7 @@ class TrainCSVDataTable(QWidget):
                     if 'night' in first:   condition = 'night'
                     elif 'day' in first:   condition = 'day'
                     elif 'all' in first:   condition = 'all'
-                    else:                  condition = "Unknown"
+                    else:                  condition = _infer_condition(dataset, keys[0] if keys else group)
 
                 def _pm(vec):
                     return f"{np.mean(vec):.5f} ± {np.std(vec):.5f}"
@@ -471,6 +521,11 @@ class TrainCSVDataTable(QWidget):
                             test_title,
                             keys[0].split('/')[0] if keys else group])
                 
+
+        # Remove synthetic percentile entries injected by getDataDictToPlot
+        if getattr(self, '_percentile_mgr', None) is not None:
+            self._percentile_mgr.cleanup(self.dataset_handler)
+            self._percentile_mgr = None
 
         self.csv_table.clear()
         self.csv_table.setRowCount(0)

@@ -28,6 +28,16 @@ def _opts_to_plain_dict(opts):
 def TestValidateYolo(dataset, yolo_model, path_name, opts, log_file_path, option):
     start_time = datetime.now()
 
+    if not path_name or str(path_name) == 'None':
+        # Re-validation flows may not provide a name; without this guard the
+        # results.yaml gets validation_best.name = 'None' and the GUI can no
+        # longer parse the day/night condition. Derive it from the run folder.
+        import os as _os
+        model_str = str(yolo_model)
+        if 'weights' in model_str:
+            path_name = _os.path.basename(_os.path.dirname(_os.path.dirname(model_str)))
+            log(f"[{yolo_model}] - No run name provided; derived '{path_name}' from model path")
+
     log("-------------------------------------")
     log(f"[{yolo_model}] - Check {dataset} dataset")
     data = parseYaml(dataset)
