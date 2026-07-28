@@ -81,7 +81,7 @@ def load_detection_per_method(training_csv: Path,
         method_names = sorted(
             df[(df["Dataset"] == dataset_tag)
                & (df["Condition"] == condition)
-               & (df["Group Key"] == equalization)]["Type"].unique().tolist()
+               & (df["Group Key"] == equalization)]["method_tag"].unique().tolist()
         )
 
     metrics_by_method = build_dataset_metrics(
@@ -236,7 +236,7 @@ def _parse_args() -> argparse.Namespace:
                    default="no_equalization",
                    help="Group Key filter (default: no_equalization).")
     p.add_argument("--target-reducer", choices=["mean", "median", "p90"],
-                   default="p90",
+                   default="mean",
                    help="Per-method summary of the detection metric (default: p90).")
     p.add_argument("--report-dir", default=None)
     return p.parse_args()

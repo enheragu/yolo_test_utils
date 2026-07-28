@@ -9,6 +9,7 @@ keyed by (fusion_type, condition, equalization) that the pipeline can overlay
 on latent_z for correspondence analysis.
 """
 
+import re
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -19,11 +20,35 @@ DEFAULT_CSV_PATH = Path(__file__).parent / "raw_data" / "raw_training_data.csv"
 # Training metrics we track (matches CSV column names).
 TRAINING_METRICS = ["P", "R", "mAP50", "mAP50-95"]
 
+# The CSV ``Type`` column collapses method variants into a shared tag
+# (wavelet_max -> wavelet, ssim_v2 -> ssim, sobel_weighted -> sobel,
+# early_4ch -> early, ...).  Filtering on ``Type`` therefore either pools
+# distinct methods or, when queried with the full pipeline name, silently
+# matches nothing.  The ``Label`` column keeps the full variance-group key
+# (``... (variance_<ds>_<method>[_<cond>])``) whose method part matches the
+# pipeline method names exactly — that is the join key to use.
+_VARIANCE_TAG_RE = re.compile(r"variance_(kaist|llvip)_(.+?)(?:_(day|night))?\)")
+
+
+def parse_method_tag(label: object) -> str | None:
+    """Extract the full method tag from a Label's variance-group key.
+
+    ``Day WAVELET (variance_kaist_wavelet_max_day)`` -> ``wavelet_max``.
+    Returns ``None`` when the label does not carry a variance key.
+    """
+    m = _VARIANCE_TAG_RE.search(str(label))
+    return m.group(2) if m else None
+
+
 def load_training_results(
     csv_path: str | Path = DEFAULT_CSV_PATH,
     target_class: str = "person",
 ) -> pd.DataFrame:
     """Load training results CSV, filter to a target class, drop bad rows.
+
+    Adds a ``method_tag`` column parsed from ``Label`` (falling back to
+    ``Type`` for rows without a variance key); downstream slicing must use
+    ``method_tag``, never ``Type`` (see ``_VARIANCE_TAG_RE`` note).
 
     Parameters
     ----------
@@ -42,6 +67,8 @@ def load_training_results(
     df = df[df["Group Key"].isin(
         ["no_equalization", "rgb_equalization", "th_equalization", "rgb_th_equalization"])]
     df = df[df["Condition"].isin(["day", "night"])]
+    tags = df["Label"].map(parse_method_tag)
+    df["method_tag"] = tags.fillna(df["Type"])
     return df.reset_index(drop=True)
 
 
@@ -52,14 +79,18 @@ def get_runs(
     equalization: str,
     dataset: str,
 ) -> pd.DataFrame:
-    """Return all runs matching ``(fusion_type, condition, equalization)``."""
+    """Return all runs matching ``(fusion_type, condition, equalization)``.
+
+    ``fusion_type`` is matched against ``method_tag`` (exact), so variant
+    methods (``wavelet`` vs ``wavelet_max``) never pool together.
+    """
     filtered = df[
-        (df["Type"] == fusion_type)
+        (df["method_tag"] == fusion_type)
         & (df["Condition"] == condition)
         & (df["Group Key"] == equalization)
         & (df["Dataset"] == dataset)
     ]
-    print(f"Filtering training results for fusion_type={fusion_type}, condition={condition}, equalization={equalization}, dataset={dataset}. Found {len(filtered)} matching runs.")
+    print(f"Filtering training results for method_tag={fusion_type}, condition={condition}, equalization={equalization}, dataset={dataset}. Found {len(filtered)} matching runs.")
     return filtered
 
 def build_method_metrics(

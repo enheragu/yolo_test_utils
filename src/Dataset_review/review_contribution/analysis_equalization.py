@@ -72,7 +72,7 @@ BASELINE_EQ = "no_equalization"
 _FAMILY_SPECS = [
     ("reference", ["visible", "lwir"]),
     ("static_fusion", ["rgbt", "rgbt_v2", "vt", "vths", "vths_v2", "vths_v3", "hsvt"]),
-    ("reprojection_variance", ["pca", "fa"]),
+    ("reprojection_variance", ["pca", "fa", "fa_patches"]),
     ("reprojection_freq", ["wavelet", "wavelet_max", "curvelet", "curvelet_max"]),
     ("alpha", ["ssim", "ssim_v2", "sobel_weighted", "superpixel"]),
     ("dl_fusion", ["early_4ch", "middle_4ch", "late_4ch", "split_late_4ch"]),
@@ -154,7 +154,9 @@ def load_runs_long(training_csv: Path,
         )
     subset["value"] = pd.to_numeric(subset[metric], errors="coerce")
     subset = subset.dropna(subset=["value"])
-    subset = subset.rename(columns={"Type": "method", "Group Key": "equalization"})
+    # ``method_tag`` (parsed from Label by load_training_results) keeps method
+    # variants apart; the raw ``Type`` column collapses them.
+    subset = subset.rename(columns={"method_tag": "method", "Group Key": "equalization"})
     subset["fusion_group"] = subset["method"].map(_fusion_group)
     return subset[["method", "fusion_group", "equalization", "value"]].reset_index(drop=True)
 
@@ -428,7 +430,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--dataset", choices=["kaist", "llvip"], default="llvip")
     p.add_argument("--condition", choices=["day", "night"], default="night")
     p.add_argument("--metric", choices=TRAINING_METRICS, default="mAP50")
-    p.add_argument("--target-reducer", choices=["mean", "median", "p90", "best"], default="p90")
+    p.add_argument("--target-reducer", choices=["mean", "median", "p90", "best"], default="mean")
     p.add_argument("--min-eqs", type=int, default=1,
                    help="Keep only methods that appear under >= N equalizations "
                         "(default: 1, include all methods present in CSV).")

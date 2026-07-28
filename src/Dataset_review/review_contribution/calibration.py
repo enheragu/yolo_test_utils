@@ -82,6 +82,19 @@ def _load_cache(cache_file: str | None) -> dict:
 _PROXY_CACHE_KEYS = ("cont_vis_reg", "cont_vis_mi", "cont_vis_ssim",
                      "cont_vis_grad_combined", "cont_vis_spectral", "cont_vis_freq")
 
+# Task-masked proxy scores (all_objects / background regions of the SAME
+# synthetic mixtures — a uniform-α blend is uniform inside the GT boxes too,
+# so the masked proxies can be PAVA-calibrated from the same samples).
+# Recorded alongside the global proxies since samples version s3, with NaN
+# when a mask was absent on that image (few/no labeled objects); a future
+# masked-latent fit (FIT_VERSION bump) must nan-filter per α-group.  These
+# keys deliberately do NOT join _PROXY_CACHE_KEYS / ENABLED_PROXIES: they
+# must not enter the global latent_z IVW.
+_MASKED_CACHE_KEYS = (
+    "cont_vis_obj", "cont_vis_obj_reg", "cont_vis_obj_mi", "cont_vis_obj_grad",
+    "cont_vis_bg", "cont_vis_bg_reg", "cont_vis_bg_mi", "cont_vis_bg_grad",
+)
+
 
 # Channel-concatenation patterns for calibration.  Each entry is
 # (channel_sources, alpha_thermal) where channel_sources is a 3-tuple of
@@ -218,32 +231,46 @@ def _calibration_samples_for_visible_path(
     per_proxy_values: dict[str, list[float]] = {}
     sample_types: list[str] = []
 
+    # GT boxes of the calibration image: the masked proxies ride along in the
+    # same sample records (see _MASKED_CACHE_KEYS).  Failure to resolve boxes
+    # degrades gracefully to no masked scores (NaN), never to a crash.
+    try:
+        from .data_loading import infer_dataset_from_path, load_gt_boxes
+        ds = infer_dataset_from_path(visible_path)
+        gt_boxes = load_gt_boxes(visible_path, ds) if ds else []
+    except Exception:
+        gt_boxes = []
+
     def _record_sample(metrics: dict, alpha: float, stype: str) -> None:
         raw_visible_percent.append(float(metrics["cont_vis"]))
         alpha_lwir.append(float(alpha))
         sample_types.append(stype)
         for key in _PROXY_CACHE_KEYS:
             per_proxy_values.setdefault(key, []).append(float(metrics.get(key, 0.0)))
+        for key in _MASKED_CACHE_KEYS:
+            value = metrics.get(key)
+            per_proxy_values.setdefault(key, []).append(
+                float(value) if value is not None else float("nan"))
 
     # --- Type 1: Linear alpha blending ---
     for alpha in alpha_grid_list:
         fused = (1.0 - alpha) * visual + alpha * lwir_rgb
-        _record_sample(compute_contribution_rgb(visual, lwir, fused), alpha, "blend")
+        _record_sample(compute_contribution_rgb(visual, lwir, fused, gt_boxes=gt_boxes), alpha, "blend")
 
     # --- Type 2: Channel concatenation ---
     for pattern, alpha in _CHANNEL_CONCAT_PATTERNS:
         fused = _build_channel_concat_fused(visual, lwir, pattern)
-        _record_sample(compute_contribution_rgb(visual, lwir, fused), alpha, "concat")
+        _record_sample(compute_contribution_rgb(visual, lwir, fused, gt_boxes=gt_boxes), alpha, "concat")
 
     # --- Type 3: Frequency-domain (wavelet) blend ---
     for alpha in alpha_grid_list:
         fused = _build_freq_blend_fused(visual, lwir, alpha)
-        _record_sample(compute_contribution_rgb(visual, lwir, fused), alpha, "freq_blend")
+        _record_sample(compute_contribution_rgb(visual, lwir, fused, gt_boxes=gt_boxes), alpha, "freq_blend")
 
     # --- Type 4: Nonlinear (geometric mean) blend ---
     for alpha in alpha_grid_list:
         fused = _build_nonlinear_fused(visual, lwir, alpha)
-        _record_sample(compute_contribution_rgb(visual, lwir, fused), alpha, "nonlinear")
+        _record_sample(compute_contribution_rgb(visual, lwir, fused, gt_boxes=gt_boxes), alpha, "nonlinear")
 
     return raw_visible_percent, alpha_lwir, per_proxy_values, sample_types
 

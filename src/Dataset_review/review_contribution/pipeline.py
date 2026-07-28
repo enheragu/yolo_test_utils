@@ -213,6 +213,7 @@ def _method_overview_rows(report: dict) -> list[list[str]]:
             "contrib_std": _summary_value(summary, "contrib_std"),
             "contrib_confidence": _summary_value(summary, "contrib_confidence"),
             "channel_redundancy": _summary_value(summary, "channel_redundancy"),
+            "source_linear_span": _summary_value(summary, "source_linear_span"),
         })
 
     # Sort by latent_z in descending order (highest first: lwir at top, visible at bottom)
@@ -237,6 +238,7 @@ def _method_overview_rows(report: dict) -> list[list[str]]:
         "contrib_std",
         "conf",
         "ch_redund",
+        "src_span",
     ]]
     for row in rows:
         table_data.append([
@@ -257,6 +259,7 @@ def _method_overview_rows(report: dict) -> list[list[str]]:
             row["contrib_std"],
             row["contrib_confidence"],
             row["channel_redundancy"],
+            row["source_linear_span"],
         ])
     return table_data
 
@@ -483,7 +486,7 @@ def _dump_methods_overview_csv(report: dict, output_path: str, report_tag: str) 
                     "cont_vis_grad_combined", "cont_vis_spectral", "cont_vis_freq",
                     "latent_z", "latent_z_alpha_dep",
                     "contrib_std", "contrib_confidence",
-                "channel_redundancy", "ivw_iters"]:
+                "channel_redundancy", "source_linear_span", "ivw_iters"]:
             stats = summary.get(key) or {}
             row.extend([_fmt(stats.get("mean")), _fmt(stats.get("std")), _fmt(stats.get("median"))])
         row.append(_fmt(summary.get("ivw_converged_rate")))
@@ -495,16 +498,27 @@ def _dump_methods_overview_csv(report: dict, output_path: str, report_tag: str) 
         ts_reg = 1.0 - float(cv_reg) / 100.0 if cv_reg is not None else None
         cal_lift = (float(lz_mean) - ts_raw) if (lz_mean is not None and ts_raw is not None) else None
         row.extend([_fmt(ts_raw), _fmt(ts_reg), _fmt(cal_lift)])
+        # Task-masked scalars (thermal share on GT objects / background and
+        # their contrast).  Uses the reduced masked proxy set (reg+mi+grad),
+        # so compare obj vs bg (same mix), never masked vs global columns.
+        tm = summary.get("task_masked") or {}
+        obj_cv = ((tm.get("all_objects") or {}).get("cont_vis") or {}).get("mean")
+        bg_cv = ((tm.get("background") or {}).get("cont_vis") or {}).get("mean")
+        ts_obj = 1.0 - float(obj_cv) / 100.0 if obj_cv is not None else None
+        ts_bg = 1.0 - float(bg_cv) / 100.0 if bg_cv is not None else None
+        ts_contrast = (ts_obj - ts_bg) if (ts_obj is not None and ts_bg is not None) else None
+        row.extend([_fmt(ts_obj), _fmt(ts_bg), _fmt(ts_contrast)])
         rows.append(row)
     header = ["method", "eq_vis", "eq_th", "n_images"]
     for key in ["cont_vis", "cont_vis_raw", "reg", "mi", "ssim",
                 "grad", "spectral", "freq",
                 "latent_z", "latent_z_alpha_dep",
                 "contrib_std", "contrib_confidence",
-            "channel_redundancy", "ivw_iters"]:
+            "channel_redundancy", "source_span", "ivw_iters"]:
         header.extend([f"{key}_mean", f"{key}_std", f"{key}_median"])
     header.append("ivw_converged_rate")
     header.extend(["thermal_share_raw", "thermal_share_reg", "calibration_lift"])
+    header.extend(["ts_masked_obj", "ts_masked_bg", "ts_masked_contrast"])
     _write_csv(output_path, f"{report_tag}_methods_overview", header, rows)
 
 
@@ -1299,6 +1313,92 @@ def _plot_channel_redundancy_vs_latent(
     _save_plot(fig, output_path, f"{report_tag}_channel_redundancy_{variant}")
 
 
+def _plot_task_masked_contrast(
+    report: dict,
+    output_path: str,
+    report_tag: str,
+    variant: str,
+) -> None:
+    """Scatter of thermal share in GT-object regions vs background per method.
+
+    Points above the diagonal concentrate thermal content on the labeled
+    objects (what a detector uses) even when their global thermal share is
+    low — the sobel_weighted blind spot the global proxies cannot see.
+    """
+    pts = []
+    for method_name, method_report in report.get("methods", {}).items():
+        tm = (method_report.get("summary") or {}).get("task_masked") or {}
+        obj = (tm.get("all_objects") or {}).get("cont_vis")
+        bg = (tm.get("background") or {}).get("cont_vis")
+        if not obj or not bg:
+            continue
+        pts.append((method_report.get("method_name", method_name),
+                    1.0 - bg["mean"] / 100.0, 1.0 - obj["mean"] / 100.0))
+    if not pts:
+        return
+
+    fig, ax = plt.subplots(figsize=(8, 7))
+    lim = max(0.05, max(max(p[1] for p in pts), max(p[2] for p in pts)) * 1.15)
+    ax.plot([0, lim], [0, lim], "--", color="gray", alpha=0.7,
+            label="objects = background")
+    ax.scatter([p[1] for p in pts], [p[2] for p in pts], s=75,
+               c="tab:orange", edgecolors="black", linewidths=0.5, zorder=3)
+    for name, x, y in pts:
+        ax.annotate(name, (x, y), textcoords="offset points", xytext=(5, 4),
+                    fontsize=8, alpha=0.85)
+    ax.set_xlim(-0.01, lim)
+    ax.set_ylim(-0.01, lim)
+    ax.set_xlabel("thermal share in background (1 − cont_vis_bg/100)")
+    ax.set_ylabel("thermal share in GT objects (1 − cont_vis_obj/100)")
+    ax.set_title(f"Task-masked contrast — above diagonal = thermal concentrated "
+                 f"on labeled objects  [{variant}]")
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=8, loc="best")
+    plt.tight_layout()
+    _save_plot(fig, output_path, f"{report_tag}_task_masked_contrast_{variant}")
+
+
+def _dump_task_masked_csv(report: dict, output_path: str, report_tag: str) -> None:
+    """Long-format per-(method, mask) task-masked summary.
+
+    One row per labeled class plus ``all_objects`` and ``background``, so the
+    format needs no changes when datasets with more classes are added.
+    """
+    rows = []
+    for method_name, method_report in report.get("methods", {}).items():
+        tm = (method_report.get("summary") or {}).get("task_masked")
+        if not tm:
+            continue
+        coverage = (tm.get("coverage") or {}).get("mean")
+        for mask_key, metrics in tm.items():
+            if mask_key == "coverage":
+                continue
+            cv_stats = metrics.get("cont_vis") or {}
+            if not cv_stats:
+                continue
+            mean = cv_stats.get("mean")
+            rows.append([
+                method_report.get("method_name", method_name),
+                method_report.get("eq_vis", ""),
+                method_report.get("eq_th", ""),
+                mask_key,
+                cv_stats.get("n", 0),
+                _fmt(mean),
+                _fmt(cv_stats.get("std")),
+                _fmt(1.0 - mean / 100.0 if mean is not None else None),
+                _fmt((metrics.get("reg") or {}).get("mean")),
+                _fmt((metrics.get("mi") or {}).get("mean")),
+                _fmt((metrics.get("grad_mag") or {}).get("mean")),
+                _fmt(coverage),
+            ])
+    if not rows:
+        return
+    header = ["method", "eq_vis", "eq_th", "mask", "n_images",
+              "cont_vis_mean", "cont_vis_std", "thermal_share",
+              "reg_mean", "mi_mean", "grad_mag_mean", "coverage_mean"]
+    _write_csv(output_path, f"{report_tag}_task_masked", header, rows)
+
+
 def _plot_ivw_weight_shape(
     calibration: dict,
     output_path: str,
@@ -2091,6 +2191,8 @@ def main() -> None:
         # Channel-redundancy vs latent_z diagnostic: flags methods that reach
         # high latent_z by replicating thermal across channels.
         _plot_channel_redundancy_vs_latent(combined_report, report_dir, report_tag, variant)
+        # Task-masked contrast: thermal share on GT objects vs background.
+        _plot_task_masked_contrast(combined_report, report_dir, report_tag, variant)
         # α-dependent IVW diagnostics: weight-shape curve, global vs α-dep
         # scatter, and numeric diagnostic txt.
         _plot_ivw_weight_shape(calibration, report_dir, report_tag, variant)
@@ -2114,6 +2216,7 @@ def main() -> None:
     _plot_proxy_overview(combined_report, report_dir, report_tag)
     # Overall method summary + full report snapshot as machine-readable dumps.
     _dump_methods_overview_csv(combined_report, report_dir, report_tag)
+    _dump_task_masked_csv(combined_report, report_dir, report_tag)
     _dump_report_json(combined_report, report_dir, report_tag)
 
     # Training-vs-latent correspondence plots.  One per (variant × condition).

@@ -646,7 +646,7 @@ def _parse_args() -> argparse.Namespace:
                             "th_equalization", "rgb_th_equalization"],
                    default="no_equalization")
     p.add_argument("--target-reducer", choices=["mean", "median", "p90"],
-                   default="p90")
+                   default="mean")
     p.add_argument("--reports-dir", default=None)
     p.add_argument("--out", default=None,
                    help="Output path (default: <reports>/html/index.html).")

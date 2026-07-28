@@ -538,7 +538,7 @@ def _parse_args() -> argparse.Namespace:
                             "th_equalization", "rgb_th_equalization"],
                    default="no_equalization")
     p.add_argument("--target-reducer", choices=["mean", "median", "p90"],
-                   default="p90",
+                   default="mean",
                    help="Reducer used by regression and equalization tags.")
     p.add_argument("--reports-dir", default=None,
                    help="Override reports dir (default: ~/.cache/eeha_review_fusion_contribution/reports).")

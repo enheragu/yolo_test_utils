@@ -31,6 +31,15 @@ Structure
 - `analysis_pca.py`: PCA over the 6 raw proxies (asks how many real dimensions).
 - `analysis_regression.py`: PC scores → training mAP regression.
 - `analysis_latent2d.py`: Cross-dataset `latent_z × channel_redundancy` map.
+- `analysis_anchor_model.py`: Anchor-interpolation model — per-method residual
+  over the visible→lwir mixing line (= fusion synergy).  Primary cross-slice
+  deliverable; see "Anchor-Interpolation Model" below.
+- `analysis_method_similarity.py`: Method×method distance from paired
+  per-image proxy vectors → NN table, dendrogram, deterministic 2-D MDS map.
+- `analysis_dl_reliance.py`: Collects modality-ablation validations
+  (``--ablate`` val runs) into a behavioral composition coordinate
+  (thermal reliance ρ) for architectural fusion (early/middle/late/split),
+  consumed by `analysis_anchor_model --reliance-csv`.
 - `__init__.py`: Package entrypoint helper.
 
 Quick Launch
@@ -85,6 +94,7 @@ The overview table mixes final scores and proxy diagnostics:
 | `contrib_std` | Proxy dispersion (disagreement) |
 | `contrib_confidence` | Consensus confidence used by weighted aggregator |
 | `ch_redund` | Mean \|corr\| between output channels (1 = duplicates, ~0.8 ≈ natural RGB) |
+| `src_span` | `source_linear_span` (v19): mean per-channel R² of `F_c ≈ β·[V_B,V_G,V_R,T,1]`. 1 = linear remap of the sources (pca, vt); < 1 = synthesized content outside the source span (wavelet coeffs, HSV round-trip, mask products). Mixing-invariant — preferred second map axis over `ch_redund`, which separates methods a detector's first conv sees as equivalent. |
 | `thermal_share_raw` | `1 − cont_vis_raw/100` — uncalibrated thermal share. Portable cross-dataset. |
 | `thermal_share_reg` | `1 − reg/100` — NNLS thermal share. Most calibration-portable single proxy. |
 | `calibration_lift` | `latent_z − thermal_share_raw` — magnitude of saturation correction PAVA applies for this method. |
@@ -318,6 +328,61 @@ lower redundancy distribute thermal content across structurally distinct
 channels — this is more informative for a downstream detector that benefits
 from 3 independent feature planes.
 
+### Task-masked contribution (v20)
+
+The six global proxies measure the whole image, so a method that injects a
+small amount of thermal exactly on the labeled objects reads as ~pure
+visible even though the injected content is what the detector uses
+(`sobel_weighted`: global thermal share ≈ 0.02, yet inside person boxes the
+MI proxy reads ≈ 13% thermal vs ≈ 0% in the background — verified on KAIST
+night imagery).  With GT boxes (KAIST `yolo_labels/`, LLVIP VOC XML — loaded
+by `data_loading.load_gt_boxes`, **generic over labeled classes**, not
+person-specific), the pipeline recomputes the pixel-set-friendly proxies
+(`reg`, unique-`mi`, gradient-magnitude correlation) per region:
+
+- one mask per labeled class present in the image,
+- `all_objects` (union) and `background` (complement),
+- masks under 400 px are skipped; no PAVA calibration is applied — the
+  deliverable is the object-vs-background **contrast**, which shares any
+  per-proxy bias (ssim/spectral/freq are excluded: windowed / channel-
+  structure / FFT metrics are not meaningful on arbitrary pixel sets).
+
+Artifacts: `<tag>_task_masked.csv` (long format: method × mask, ready for
+multi-class datasets), `<tag>_task_masked_contrast_<variant>.png`
+(thermal share on objects vs background; above the diagonal = thermal
+concentrated on the task objects), and `ts_masked_obj` / `ts_masked_bg` /
+`ts_masked_contrast` columns in `methods_overview.csv`.
+
+**Label source rationale**: boxes come from the ORIGINAL annotations
+(`kaist_annotation_path` XML / LLVIP VOC XML), never from the exported YOLO
+dataset trees — those are transient (regenerated/reset per option), carry
+distortion-corrected geometry (this pipeline loads original images), and only
+exist for generated formats.  Task coherence is achieved by mirroring the
+converter's semantics at load time instead (KAIST: `cyclist`→`person`,
+`person?` dropped, `people` kept as its own mask so crowds stay out of
+`background`).  To integrate a future dataset: add a loader + its converter's
+class mapping in `data_loading.load_gt_boxes` — one place.
+
+**Calibration path (prepared, fit pending)**: since samples version
+`s3_task_masked`, the calibration samples record the masked all_objects /
+background proxies of the same synthetic mixtures (`_MASKED_CACHE_KEYS`; a
+uniform-α blend is uniform inside the boxes too, so the same PAVA protocol
+applies — verified: `cont_vis_obj` tracks α monotonically with the usual
+saturation).  Masked values are NaN when an image has no usable mask.  The
+actual masked-latent fit (`latent_z_obj` / `latent_z_bg`: per-proxy PAVA +
+soft-IVW over the 3 masked proxies, nan-filtered per α-group) is a future
+`CALIBRATION_FIT_VERSION` bump (`f3_masked_latents`) — it can only be built
+and validated once the v20 samples exist, and it deliberately stays OUT of
+the global latent_z IVW: **scale comparability comes from the shared
+calibration target** (every latent estimates the same α axis, anchored
+0 = visible / 1 = thermal), not from aggregation — mixing regional scores
+into the global IVW would dilute exactly the obj-vs-global contrast the
+masked latents exist to measure.  The f3 fit must also emit `latent_z_g3`
+(global latent from only the same 3 proxies on the full image; values
+already present in the samples): the g3/obj/bg trio shares an identical
+proxy mix and calibration, so any difference between them is purely
+regional, with no 6-vs-3-proxy-mix confound.
+
 Calibrated Thermal Axis (`latent_z`)
 ------------------------------------
 
@@ -483,10 +548,12 @@ Training Results Correspondence
 
 `training_results_check.py` encapsulates CSV parsing (slicing by fusion type,
 condition, equalization) so format changes only require editing that module.
-Fusion method names in the pipeline (`sobel_weighted`, `ssim_v2`, `rgbt_v2`,
-`curvelet_max`, `wavelet_max`) are mapped to shorter CSV tags (`sobel`, `ssim`,
-`rgbt`, `curvelet`, `wavelet`) via `_METHOD_NAME_TO_CSV_TYPE` — extend it when
-adding non-matching names.
+The join key is `method_tag`, parsed from the `Label` variance-group key
+(`... (variance_<ds>_<method>[_<cond>])`), **not** the CSV `Type` column:
+`Type` collapses variants into a shared tag (`wavelet_max` → `wavelet`,
+`ssim_v2` → `ssim`, `early_4ch` → `early`, …), which either pools distinct
+methods or silently matches nothing when queried with the full pipeline
+name.  The label tags match pipeline method names exactly.
 
 With only ~5 runs per method, a classical boxplot is noisy; we use a strip-plot
 style (individual points + marker) which is more honest for small n. The
@@ -563,7 +630,9 @@ Runtime and Cache Notes
     weights). Bump when `fit_contribution_calibration`, `_cap_proxy_weights`,
     `_average_proxy_weights_across_formats`, or `_select_best_fit_calibration`
     change. Does **not** invalidate samples or evaluation.
-  Current tags: proxy `v16_cr_per_image`, samples `s2_freq_maxabs`,
+  Current tags: proxy `v20_task_masked` (adds per-image `source_linear_span`
+  and the task-masked region scores — first pipeline run after this bump
+  recomputes the full evaluation cache), samples `s2_freq_maxabs`,
   fit `f2_multi_format_avg_fix` (bumped from `f1_soft_ivw_cap25` after fixing
   the key mismatch that made `_average_proxy_weights_across_formats` always
   fall back to uniform 1/n; the soft-IVW averaged weights are now the ones
@@ -770,6 +839,84 @@ Companion artifacts emitted alongside the figure:
 
 Run via `python -m Dataset_review.review_contribution.analysis_latent2d`
 (see `--help`).  Outputs land under `<reports>/latent2d/`.
+
+Anchor-Interpolation Model (`analysis_anchor_model.py`)
+--------------------------------------------------------
+
+`latent_z` is a **composition** axis, not a quality axis: the sign of the
+per-slice r(latent_z, mAP) simply follows which modality is informative
+there (kaist-day u = mAP(lwir)−mAP(visible) = −0.07 → r ≈ −0.55; kaist-night
+u = +0.10 → r ≈ +0.32; llvip-night u = +0.15 → r ≈ +0.54, mean reducer).
+Correlating latent_z with mAP per slice is therefore the wrong question.
+
+The model with **zero fitted parameters**:
+
+$$
+\widehat{\mathrm{mAP}}(m) = \mathrm{mAP}_{vis} + (\mathrm{mAP}_{lwir} -
+\mathrm{mAP}_{vis}) \cdot t_m,
+\qquad
+t_m = \frac{z_m - z_{vis}}{z_{lwir} - z_{vis}}
+$$
+
+Per-method **residual = actual − predicted** is the deliverable: > 0 means
+the fusion extracts more than a linear trade-off of modality shares
+("synergy"), < 0 means mixing costs more than proportional.  Residuals are
+anchored to each slice's own modality utility, so they are the comparable
+cross-dataset "value of fusion" score that raw mAP or raw latent_z is not.
+Empirically (2026-07): within-slice centered r ≈ 0.45 pooled over 27
+method-slices; residuals are systematically positive on llvip-night
+(vt/vths ≈ +0.08) and ≤ 0 on kaist-night (curvelet family ≈ −0.07).
+Keep the statistics honest: with n ≈ 9 methods/slice this is descriptive,
+not inferential (pooled within-slice Spearman p ≈ 0.15).
+
+### Architectural methods on the composition axis (behavioral ρ)
+
+``early_4ch`` / ``middle_4ch`` / ``late_4ch`` / ``split_late_4ch`` have no
+fused image, so latent_z cannot be measured — their coordinate is
+**behavioral**: validate each trained model three times (normal, thermal
+channel replaced by its per-image mean, visible channels replaced) and
+compute thermal reliance ρ = Δ_th / (Δ_th + Δ_vis) ∈ [0, 1].  ρ shares the
+0/1 anchoring of latent_z (visible-only ⇒ 0, thermal-only ⇒ 1) but measures
+*learned reliance* rather than image content; plots mark these methods with
+``*`` / hollow markers.  Workflow:
+
+```bash
+# enqueue the two ablation vals per group (in-domain, same protocol as npzfix)
+python scripts/enqueue_reval.py --origin-group no_equalization/variance_kaist_early_4ch_night \
+    --option early_4ch --condition night --test-format kaist_80_20 \
+    --ablate thermal --tag ablate_th --discover --commit
+python scripts/enqueue_reval.py ... --ablate visible --tag ablate_vis --discover --commit
+# after the queue drains: collect + feed the anchor model
+python -m Dataset_review.review_contribution.analysis_dl_reliance
+python -m Dataset_review.review_contribution.analysis_anchor_model \
+    --reliance-csv <reports>/dl_reliance/dl_reliance_no_equalization.csv
+```
+
+The ablation happens in ``validation_yolo._wrap_validator_with_ablation``
+(per-image channel-mean replacement — kinder to BatchNorm than zeroing;
+4-channel inputs only, fails loudly otherwise).  Methods with training runs
+but no coordinate still appear in the axis-free ``anchor_model_gain`` plot
+(mAP − best single modality), which therefore covers **every** trained
+method today.
+
+Method Similarity (`analysis_method_similarity.py`)
+---------------------------------------------------
+
+Paired per-image distances between z-scored 6-proxy vectors, averaged over
+images → method×method distance matrix → nearest-neighbour table, average-
+linkage dendrogram and a deterministic classical-MDS 2-D map (anchors kept).
+
+Motivation: the latent map can separate methods that are informationally
+near-equivalent (a detector's first conv undoes any invertible linear
+channel mix, but `channel_redundancy` is representation-sensitive).
+Canonical case confirmed on all three slices: `pca` ↔ `vt` are nearest
+neighbours (llvip-night mutual, d ≈ 0.9) — per-pixel PCA over [B,G,R,T]
+spans ≈ {V, T} at night, which is what `vt` builds by hand.  Also
+`sobel_weighted` ↔ `visible` are mutual NN everywhere (d ≈ 0.1–0.25): the
+global proxies read sobel as ~pure visible even though its ∇T-masked
+blending injects thermal exactly on warm-object edges — the quantitative
+form of the "task-locality blind spot" (see roadmap: person-box-masked
+proxies).
 
 ### `training_vs_latent_<equalization>`
 

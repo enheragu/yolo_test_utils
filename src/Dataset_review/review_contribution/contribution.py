@@ -28,6 +28,7 @@ from .data_loading import (
     iter_visible_images,
     infer_condition,
     load_bgr_lwir_pair,
+    load_gt_boxes,
     visible_to_lwir_path,
 )
 from .evaluation import (
@@ -260,6 +261,8 @@ def _compute_raw_method_results_from_inputs(
     if not outputs:
         raise ValueError("fusion output is not a 2D/3D ndarray compatible with metric")
 
+    gt_boxes = load_gt_boxes(visible_path, dataset)
+
     raw_results: dict[str, dict] = {}
     for output_name, fused_image in outputs:
         output_method = output_name or method_name
@@ -268,7 +271,8 @@ def _compute_raw_method_results_from_inputs(
         prepared_fused = _prepare_fused_for_metric(fused_image)
         if prepared_fused is None:
             continue
-        raw = compute_contribution_rgb(visible_bgr, lwir, prepared_fused, calibration=None)
+        raw = compute_contribution_rgb(visible_bgr, lwir, prepared_fused,
+                                       calibration=None, gt_boxes=gt_boxes)
         raw["visible_path"] = visible_path
         raw["condition"] = infer_condition(visible_path, dataset)
         raw["source_method"] = method_name

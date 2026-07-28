@@ -89,6 +89,19 @@ _X_AXIS_OPTIONS = {
                      "1 − reg/100 (NNLS thermal share — calibration-portable)"),
 }
 
+# Y-axis selection.  ``ch_redund`` (historical default) measures channel
+# correlation — representation-sensitive: it splits methods a detector's
+# first conv sees as equivalent (pca vs vt).  ``source_span`` (PROXY_VERSION
+# >= v19) is invariant to invertible linear channel mixing: 1 = fused image
+# is a linear remap of [V_B, V_G, V_R, T]; < 1 = synthesized content outside
+# the source span (wavelet/curvelet coeffs, HSV round-trip, mask products).
+_Y_AXIS_OPTIONS = {
+    "ch_redund":   ("channel_redundancy_mean",
+                    "channel_redundancy (inter-channel mean |corr|)"),
+    "source_span": ("source_span_mean",
+                    "source_linear_span (1 = linear remap of sources)"),
+}
+
 # Anchor methods drawn as small grey "+" markers at the extremes of each axis
 # so the eye keeps the [0, 1] context without crowding the legend.
 _ANCHOR_METHODS = ("visible", "lwir")
@@ -174,6 +187,7 @@ def _annotate_methods(ax, x, y, labels, fontsize=7, dy_lookup=None):
 
 
 def _plot_latent_2d_axis(ax, merged: pd.DataFrame, x_col: str, x_label: str,
+                          y_col: str, y_label: str,
                           anchors_df: pd.DataFrame | None,
                           show_legend: bool) -> list[tuple[str, str, str, str]]:
     """Render a single x-axis variant onto ``ax``.
@@ -181,17 +195,19 @@ def _plot_latent_2d_axis(ax, merged: pd.DataFrame, x_col: str, x_label: str,
     Returns the list of (dataset, condition, marker, color) tuples actually
     drawn so a caller can build a shared legend on the figure.
     """
+    is_ch_redund = y_col == "channel_redundancy_mean"
     ax.axvline(0.5, color="gray", linestyle="--", alpha=0.45, zorder=1)
-    ax.axhline(0.8, color="gray", linestyle=":", alpha=0.55, zorder=1)
-    ax.axhline(1.0, color="gray", linestyle="-", alpha=0.30, linewidth=0.8, zorder=1)
-    # Empty-quadrant marker: bottom-left (visible-dominant + distributed
-    # channels).  No fusion method lands here in the surveyed datasets — the
-    # shaded box surfaces it as a known gap rather than just empty space.
-    ax.add_patch(plt.Rectangle((0.0, 0.0), 0.5, 0.6,
-                                 facecolor="gray", alpha=0.06, zorder=0))
-    ax.text(0.25, 0.30, "no fusion lands here\n(visible-dominant +\n distributed channels)",
-             ha="center", va="center", fontsize=7, color="gray", alpha=0.85,
-             style="italic", zorder=0)
+    if is_ch_redund:
+        ax.axhline(0.8, color="gray", linestyle=":", alpha=0.55, zorder=1)
+        ax.axhline(1.0, color="gray", linestyle="-", alpha=0.30, linewidth=0.8, zorder=1)
+        # Empty-quadrant marker: bottom-left (visible-dominant + distributed
+        # channels).  No fusion method lands here in the surveyed datasets — the
+        # shaded box surfaces it as a known gap rather than just empty space.
+        ax.add_patch(plt.Rectangle((0.0, 0.0), 0.5, 0.6,
+                                     facecolor="gray", alpha=0.06, zorder=0))
+        ax.text(0.25, 0.30, "no fusion lands here\n(visible-dominant +\n distributed channels)",
+                 ha="center", va="center", fontsize=7, color="gray", alpha=0.85,
+                 style="italic", zorder=0)
 
     drawn = []
     for (ds, cond), sub in merged.groupby(["dataset", "condition"], sort=False):
@@ -199,25 +215,25 @@ def _plot_latent_2d_axis(ax, merged: pd.DataFrame, x_col: str, x_label: str,
         color = _COLOR_MAP.get((ds, cond), "#444444")
         drawn.append((ds, cond, marker, color))
         ax.scatter(sub[x_col].to_numpy(),
-                    sub["channel_redundancy_mean"].to_numpy(),
+                    sub[y_col].to_numpy(),
                     s=80, c=color, marker=marker, edgecolors="black",
                     linewidths=0.5, alpha=0.85, zorder=3,
                     label=f"{ds}/{cond}")
         _annotate_methods(ax, sub[x_col].to_numpy(),
-                           sub["channel_redundancy_mean"].to_numpy(),
+                           sub[y_col].to_numpy(),
                            sub["method"].to_numpy())
 
     # Anchors: visible & lwir per slice as small grey "+" symbols, no labels.
-    if anchors_df is not None and not anchors_df.empty:
+    if anchors_df is not None and not anchors_df.empty and y_col in anchors_df:
         ax.scatter(anchors_df[x_col].to_numpy(),
-                    anchors_df["channel_redundancy_mean"].to_numpy(),
+                    anchors_df[y_col].to_numpy(),
                     s=70, c="#888888", marker="+", linewidths=1.4,
                     alpha=0.65, zorder=2)
 
     ax.set_xlim(-0.02, 1.02)
     ax.set_ylim(-0.02, 1.05)
     ax.set_xlabel(x_label)
-    ax.set_ylabel("channel_redundancy (inter-channel mean |corr|)")
+    ax.set_ylabel(y_label)
     ax.grid(True, alpha=0.3)
 
     if show_legend:
@@ -230,12 +246,14 @@ def _plot_latent_2d_axis(ax, merged: pd.DataFrame, x_col: str, x_label: str,
         ref_handles = [
             Line2D([0], [0], color="gray", linestyle="--", alpha=0.6,
                     label="thermal axis = 0.5"),
-            Line2D([0], [0], color="gray", linestyle=":", alpha=0.7,
-                    label="ch_redund ≈ 0.8 (natural RGB)"),
             Line2D([0], [0], marker="+", color="#888888", linestyle="",
                     markersize=10, markeredgewidth=1.4,
                     label="visible / lwir anchors"),
         ]
+        if is_ch_redund:
+            ref_handles.insert(1, Line2D([0], [0], color="gray", linestyle=":",
+                                          alpha=0.7,
+                                          label="ch_redund ≈ 0.8 (natural RGB)"))
         leg1 = ax.legend(handles=marker_handles, loc="lower left", fontsize=8,
                           title="dataset / condition", framealpha=0.9)
         ax.add_artist(leg1)
@@ -245,9 +263,11 @@ def _plot_latent_2d_axis(ax, merged: pd.DataFrame, x_col: str, x_label: str,
 
 
 def plot_multi_axis(merged: pd.DataFrame, anchors_df: pd.DataFrame | None,
-                    out_png: Path, x_axes: list[str]) -> None:
+                    out_png: Path, x_axes: list[str],
+                    y_axis: str = "ch_redund") -> None:
     """Side-by-side panels, one per x-axis variant."""
     n = len(x_axes)
+    y_col, y_label = _Y_AXIS_OPTIONS[y_axis]
     fig, axes = plt.subplots(1, n, figsize=(8.5 * n, 7.5), sharey=True)
     if n == 1:
         axes = [axes]
@@ -257,11 +277,11 @@ def plot_multi_axis(merged: pd.DataFrame, anchors_df: pd.DataFrame | None,
         if col not in merged.columns:
             axes[i].set_title(f"{ax_name}: column missing")
             continue
-        _plot_latent_2d_axis(axes[i], merged, col, label,
+        _plot_latent_2d_axis(axes[i], merged, col, label, y_col, y_label,
                               anchors_df, show_legend=(i == 0))
         axes[i].set_title(f"x = {ax_name}", fontsize=11)
 
-    fig.suptitle("Latent contribution map  —  thermal axis × channel_redundancy",
+    fig.suptitle(f"Latent contribution map  —  thermal axis × {y_axis}",
                   fontsize=13)
     fig.tight_layout()
     fig.savefig(out_png, dpi=140)
@@ -302,13 +322,16 @@ def _per_slice_correlations(merged: pd.DataFrame) -> pd.DataFrame:
             continue
         def _corr(a, b):
             return float(np.corrcoef(a, b)[0, 1]) if len(a) >= 3 else float("nan")
-        rows.append({
+        row = {
             "dataset": ds, "condition": cond, "n": len(g2),
             "r(latent_z, mAP)":  _corr(g2["latent_z_mean"], g2["metric_value"]),
             "r(thermal_share_raw, mAP)": _corr(g2["thermal_share_raw"], g2["metric_value"]),
             "r(thermal_share_reg, mAP)": _corr(g2["thermal_share_reg"], g2["metric_value"]),
             "r(ch_redund, mAP)": _corr(g2["channel_redundancy_mean"], g2["metric_value"]),
-        })
+        }
+        if "source_span_mean" in g2.columns and g2["source_span_mean"].notna().any():
+            row["r(source_span, mAP)"] = _corr(g2["source_span_mean"], g2["metric_value"])
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -336,10 +359,16 @@ def _parse_args() -> argparse.Namespace:
                     help="X-axis variant(s) to plot (one panel per axis). "
                          "Default emits all three side-by-side so the "
                          "calibration vs portable comparison is immediate.")
+    p.add_argument("--y-axis", choices=list(_Y_AXIS_OPTIONS.keys()),
+                    default="ch_redund",
+                    help="Second map axis: ch_redund (historical; channel "
+                         "correlation, representation-sensitive) or "
+                         "source_span (mixing-invariant linear-remap R²; "
+                         "needs overviews from PROXY_VERSION >= v19).")
     p.add_argument("--metric", default="mAP50-95",
                     choices=["P", "R", "mAP50", "mAP50-95"],
                     help="Training metric used in the interpretive summary.")
-    p.add_argument("--reducer", default="p90", choices=["mean", "p90", "median"],
+    p.add_argument("--reducer", default="mean", choices=["mean", "p90", "median"],
                     help="Per-method training-metric reducer (default: p90).")
     p.add_argument("--training-csv", default=str(DEFAULT_CSV_PATH),
                     help="Raw training results CSV.")
@@ -391,11 +420,19 @@ def main() -> int:
 
     merged = pd.concat(real_frames, ignore_index=True)
     anchors = pd.concat(anchor_frames, ignore_index=True) if anchor_frames else None
+    y_col, _ = _Y_AXIS_OPTIONS[args.y_axis]
+    if y_col not in merged.columns:
+        print(f"[latent2d] y-axis column '{y_col}' missing from overview CSVs "
+              f"— regenerate them with PROXY_VERSION >= v19 (pipeline re-run) "
+              f"or use --y-axis ch_redund", file=sys.stderr)
+        return 2
     needed = ["latent_z_mean", "thermal_share_raw", "thermal_share_reg",
-               "channel_redundancy_mean"]
+               y_col]
     merged = merged.dropna(subset=[c for c in needed if c in merged.columns])
 
     tag = f"{eq_tag_overview}_{args.reducer}_{args.metric}".replace("/", "_")
+    if args.y_axis != "ch_redund":
+        tag += f"_{args.y_axis}"
     out_png = report_dir / f"latent2d_scatter_{tag}.png"
     out_csv = report_dir / f"latent2d_data_{tag}.csv"
     out_top = report_dir / f"latent2d_top3_{tag}.csv"
@@ -407,13 +444,14 @@ def main() -> int:
         "latent_z_alpha_dep_mean",
         "thermal_share_raw", "thermal_share_reg", "calibration_lift",
         "channel_redundancy_mean", "channel_redundancy_std",
+        "source_span_mean", "source_span_std",
         "contrib_confidence_mean", "contrib_std_mean",
         "metric_value",
     ]
     keep_cols = [c for c in keep_cols if c in merged.columns]
     merged[keep_cols].to_csv(out_csv, index=False, float_format="%.6g")
 
-    plot_multi_axis(merged, anchors, out_png, args.x_axis)
+    plot_multi_axis(merged, anchors, out_png, args.x_axis, y_axis=args.y_axis)
 
     # Companion summaries — these power the HTML interpretive block and are
     # cheap to recompute, so we always emit them next to the figure.

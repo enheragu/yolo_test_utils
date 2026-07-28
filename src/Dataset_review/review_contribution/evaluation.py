@@ -81,8 +81,8 @@ from skimage.metrics import structural_similarity as skimage_ssim
 #     `MAX_PROXY_WEIGHT`, `_average_proxy_weights_across_formats`, or
 #     `_select_best_fit_calibration` change.  Does NOT invalidate samples
 #     or evaluation.
-PROXY_VERSION = "v18_cr_reliability_weighted"
-CALIBRATION_SAMPLES_VERSION = "s2_freq_maxabs"
+PROXY_VERSION = "v20_task_masked"
+CALIBRATION_SAMPLES_VERSION = "s3_task_masked"
 CALIBRATION_FIT_VERSION = "f2_multi_format_avg_fix"
 
 # Full set of proxy keys that ``compute_contribution_rgb`` emits.  This is the
@@ -451,6 +451,143 @@ def _channel_redundancy(img: np.ndarray) -> float:
 
     Returns 0.0 for non-3-channel inputs (nothing to correlate)."""
     return _channel_redundancy_components(img)["channel_redundancy"]
+
+
+def _source_linear_span(v: np.ndarray, lw_gray: np.ndarray, f: np.ndarray,
+                        max_px: int = 50_000, seed: int = 42) -> float:
+    """Fraction of the fused image that is a LINEAR remap of the sources.
+
+    Mean per-channel R² of OLS ``f_c ≈ β·[V_B, V_G, V_R, T, 1]``.  Unlike
+    ``channel_redundancy`` this is invariant to any invertible linear channel
+    mixing: ``pca`` (orthogonal projection of [B,G,R,T]) and ``vt``
+    ([V, T, mean]) both score ≈ 1 even though their channel correlations
+    differ completely — which is exactly the property that makes it a better
+    second map axis (a detector's first conv can undo linear mixes, so
+    linear-remap methods are near-equivalent downstream).  Values < 1
+    quantify content synthesized OUTSIDE the source span (wavelet/curvelet
+    coefficient ops, HSV round-trips, mask products), i.e. genuinely new
+    structure the detector could not obtain by remixing raw channels.
+
+    Spatial subsampling (``max_px`` pixels, fixed ``seed``) matches the MI
+    proxy convention and keeps cost negligible.  Near-constant channels are
+    trivially in the span (intercept) and score 1.
+    """
+    vv = v.reshape(-1, 3)
+    tt = lw_gray.reshape(-1)
+    n = tt.shape[0]
+    if n > max_px:
+        idx = np.random.default_rng(seed).choice(n, size=max_px, replace=False)
+        vv, tt = vv[idx], tt[idx]
+    X = np.column_stack([vv, tt, np.ones_like(tt)])
+    scores = []
+    for c in range(f.shape[2]):
+        y = f[..., c].reshape(-1)
+        y = y[idx] if n > max_px else y
+        var = float(y.var())
+        if var < 1e-12:
+            scores.append(1.0)
+            continue
+        beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+        resid = y - X @ beta
+        scores.append(float(np.clip(1.0 - float(resid.var()) / var, 0.0, 1.0)))
+    return float(np.mean(scores)) if scores else float("nan")
+
+
+# ---------------------------------------------------------------------------
+# Task-masked contribution (GT-box regions vs background)
+# ---------------------------------------------------------------------------
+#
+# The six global proxies measure the WHOLE image, so a method that injects a
+# small amount of thermal exactly on the labeled objects (e.g. sobel_weighted,
+# whose ∇T mask activates on warm edges) reads as ~pure visible even though
+# the injected content is what a detector uses.  The task-masked variant
+# recomputes the pixel-set-friendly proxies (reg, unique-MI, gradient-mag
+# correlation) restricted to GT-box regions — one mask per labeled class,
+# plus "all_objects" (union) and "background" (complement) — exposing the
+# object-vs-background contrast in modality content.  ssim/spectral/freq are
+# excluded (windowed / channel-structure / FFT metrics are not meaningful on
+# arbitrary pixel sets).  No calibration is applied: the deliverable is the
+# CONTRAST between regions of the same image, which shares any per-proxy bias.
+
+_MASKED_MIN_PIXELS = 400
+_MASKED_MAX_SAMPLES = 50_000
+
+
+def _subsample_masked(vecs: list[np.ndarray], seed: int = 42) -> list[np.ndarray]:
+    n = vecs[0].size
+    if n <= _MASKED_MAX_SAMPLES:
+        return vecs
+    idx = np.random.default_rng(seed).choice(n, _MASKED_MAX_SAMPLES, replace=False)
+    return [v[idx] for v in vecs]
+
+
+def _masked_cont_vis(v: np.ndarray, lw_gray: np.ndarray, f: np.ndarray,
+                     grad_mags: tuple[np.ndarray, np.ndarray, np.ndarray],
+                     mask: np.ndarray) -> dict | None:
+    n_px = int(mask.sum())
+    if n_px < _MASKED_MIN_PIXELS:
+        return None
+    t_vec = lw_gray[mask]
+    reg_scores, mi_scores = [], []
+    for ch in range(3):
+        v_vec, f_vec = v[..., ch][mask], f[..., ch][mask]
+        v_s, t_s, f_s = _subsample_masked([v_vec, t_vec, f_vec])
+        reg_scores.append(_contrib_regression(v_s, t_s, f_s))
+        mi_vf = _mutual_information(v_s, f_s)
+        mi_lwf = _mutual_information(t_s, f_s)
+        corr_cross = abs(_safe_corrcoef(v_s, t_s))
+        mi_scores.append(_contrib_unique_mi_from_scores(mi_vf, mi_lwf, corr_cross))
+    gv, gt_, gf = _subsample_masked([m[mask] for m in grad_mags])
+    delta = _safe_corrcoef(gv, gf) - _safe_corrcoef(gt_, gf)
+    grad_score = float(100.0 / (1.0 + np.exp(-5.0 * delta)))
+    reg = float(np.mean(reg_scores))
+    mi = float(np.mean(mi_scores))
+    cont_vis = float(np.mean([reg, mi, grad_score]))
+    return {"reg": reg, "mi": mi, "grad_mag": grad_score,
+            "cont_vis": cont_vis, "n_px": n_px}
+
+
+def compute_task_masked(v: np.ndarray, lw_gray: np.ndarray, f: np.ndarray,
+                        gt_boxes: list[tuple[str, float, float, float, float]],
+                        ) -> dict:
+    """Per-mask contribution scores from normalized GT boxes.
+
+    ``gt_boxes``: (class_name, cx, cy, w, h) normalized to [0, 1] (see
+    ``data_loading.load_gt_boxes``).  Returns ``{"per_mask": {...},
+    "coverage": float, "n_boxes": int}`` where per_mask holds one entry per
+    labeled class present, plus ``all_objects`` and ``background`` (masks
+    below ``_MASKED_MIN_PIXELS`` are dropped).
+    """
+    h, w = lw_gray.shape[:2]
+    per_class: dict[str, np.ndarray] = {}
+    for cls, cx, cy, bw, bh in gt_boxes:
+        x1 = max(int((cx - bw / 2.0) * w), 0)
+        x2 = min(int(np.ceil((cx + bw / 2.0) * w)), w)
+        y1 = max(int((cy - bh / 2.0) * h), 0)
+        y2 = min(int(np.ceil((cy + bh / 2.0) * h)), h)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        per_class.setdefault(str(cls), np.zeros((h, w), dtype=bool))[y1:y2, x1:x2] = True
+
+    all_objects = np.zeros((h, w), dtype=bool)
+    for m in per_class.values():
+        all_objects |= m
+
+    masks: dict[str, np.ndarray] = dict(per_class)
+    if per_class:
+        masks["all_objects"] = all_objects
+    masks["background"] = ~all_objects
+
+    grad_mags = tuple(_gradient_maps(g)[2] for g in
+                      (_channelwise_average(v), lw_gray, _channelwise_average(f)))
+    per_mask = {}
+    for key, mask in masks.items():
+        scores = _masked_cont_vis(v, lw_gray, f, grad_mags, mask)
+        if scores is not None:
+            per_mask[key] = scores
+    return {"per_mask": per_mask,
+            "coverage": float(all_objects.mean()),
+            "n_boxes": len(gt_boxes)}
 
 
 def _gradient_maps(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -1429,6 +1566,7 @@ def compute_contribution_rgb(
     lwir:   np.ndarray,
     fused:  np.ndarray,
     calibration: dict | None = None,
+    gt_boxes: list[tuple[str, float, float, float, float]] | None = None,
 ) -> dict:
     """
     Compute the latent visible-to-LWIR contribution score for one triplet.
@@ -1499,6 +1637,29 @@ def compute_contribution_rgb(
     # Reference: natural RGB images typically sit around 0.8.
     cr_components = _channel_redundancy_components(f)
     channel_redundancy = cr_components["channel_redundancy"]
+
+    # --- Source linear span (permutation- and mixing-invariant) ------------
+    # Second map axis: how much of the fused content is a linear remap of
+    # the raw source channels vs synthesized structure (see docstring).
+    source_linear_span = _source_linear_span(v, lw_gray, f)
+
+    # --- Task-masked contribution (GT boxes vs background) ------------------
+    task_masked = (compute_task_masked(v, lw_gray, f, gt_boxes)
+                   if gt_boxes is not None else None)
+    # Flat copies of the all_objects / background scores so they behave like
+    # regular proxies downstream (numeric aggregation, calibration-sample
+    # recording — see _MASKED_CACHE_KEYS in calibration.py).  Only set when
+    # the mask existed on this image; absent keys must stay absent (a default
+    # would poison per-α calibration medians).
+    flat_masked: dict[str, float] = {}
+    if task_masked:
+        for mask_key, short in (("all_objects", "obj"), ("background", "bg")):
+            scores = task_masked["per_mask"].get(mask_key)
+            if scores:
+                flat_masked[f"cont_vis_{short}"] = scores["cont_vis"]
+                flat_masked[f"cont_vis_{short}_reg"] = scores["reg"]
+                flat_masked[f"cont_vis_{short}_mi"] = scores["mi"]
+                flat_masked[f"cont_vis_{short}_grad"] = scores["grad_mag"]
 
     # --- Pre-screen channel permutations ------------------------------------
     all_permutations = _channel_permutations(f)
@@ -1674,6 +1835,13 @@ def compute_contribution_rgb(
         "channel_redundancy_w_spearman": cr_components["w_spearman_global"],
         "channel_redundancy_w_tile": cr_components["w_pearson_tiles"],
         "channel_redundancy_w_effrank": cr_components["w_effective_rank_redundancy"],
+        # Mixing-invariant span diagnostic (1 = pure linear remap of sources,
+        # <1 = synthesized content outside span{V_B, V_G, V_R, T}).
+        "source_linear_span": source_linear_span,
+        # Task-masked contribution: per-class / all_objects / background
+        # region scores (None when no GT boxes were supplied).
+        "task_masked": task_masked,
+        **flat_masked,
         # IVW α-dependent diagnostics: iterative reweighting of proxies using
         # σ_p(α̂).  Stored as bookkeeping to inspect convergence / weight
         # redistribution in downstream plots.  Not included in numeric_keys
@@ -1714,6 +1882,9 @@ def aggregate_contribution_results(results: list[dict]) -> dict:
         "channel_redundancy_w_spearman",
         "channel_redundancy_w_tile",
         "channel_redundancy_w_effrank",
+        "source_linear_span",
+        "cont_vis_obj", "cont_vis_obj_reg", "cont_vis_obj_mi", "cont_vis_obj_grad",
+        "cont_vis_bg", "cont_vis_bg_reg", "cont_vis_bg_mi", "cont_vis_bg_grad",
         "ivw_iters",
     ]
 
@@ -1726,6 +1897,38 @@ def aggregate_contribution_results(results: list[dict]) -> dict:
                 "std": float(np.std(values)),
                 "n": len(values),
             }
+
+    # --- Task-masked aggregation (nested per mask key) ----------------------
+    per_mask_values: dict[str, dict[str, list[float]]] = {}
+    coverage_values: list[float] = []
+    for item in results:
+        tm = item.get("task_masked")
+        if not isinstance(tm, dict):
+            continue
+        coverage_values.append(float(tm.get("coverage", 0.0)))
+        for mask_key, scores in (tm.get("per_mask") or {}).items():
+            bucket = per_mask_values.setdefault(
+                mask_key, {"cont_vis": [], "reg": [], "mi": [], "grad_mag": []})
+            for metric in bucket:
+                bucket[metric].append(float(scores[metric]))
+    if per_mask_values:
+        masked_summary: dict[str, dict] = {}
+        for mask_key, metrics in per_mask_values.items():
+            masked_summary[mask_key] = {
+                metric: {
+                    "mean": float(np.mean(vals)),
+                    "median": float(np.median(vals)),
+                    "std": float(np.std(vals)),
+                    "n": len(vals),
+                }
+                for metric, vals in metrics.items() if vals
+            }
+        masked_summary["coverage"] = {
+            "mean": float(np.mean(coverage_values)),
+            "std": float(np.std(coverage_values)),
+            "n": len(coverage_values),
+        }
+        summary["task_masked"] = masked_summary
 
     # --- Aggregate per-proxy IVW weights (dict-valued) ---------------------
     # Record mean effective α-dep weight and mean global weight per proxy so
