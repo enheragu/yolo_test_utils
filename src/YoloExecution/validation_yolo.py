@@ -25,6 +25,35 @@ def _opts_to_plain_dict(opts):
     return opts
 
 
+def _wrap_validator_with_ablation(validator, mode):
+    """Ablate one input modality in every val batch (modality-reliance probe).
+
+    Wraps ``validator.preprocess`` so that, after the standard preprocessing,
+    the selected channels are replaced by their per-image spatial mean:
+    spatial information is removed while first-order statistics stay roughly
+    in-distribution (kinder to BatchNorm than zeroing).  Only defined for
+    4-channel inputs ([B, G, R, T]): ``thermal`` ablates ch 3, ``visible``
+    ablates ch 0-2.  3-channel fused inputs cannot be ablated here (the
+    fusion is baked into the image) — fails loudly on the first batch.
+    """
+    channels = {"thermal": [3], "visible": [0, 1, 2]}[mode]
+    orig_preprocess = validator.preprocess
+
+    def preprocess(batch):
+        batch = orig_preprocess(batch)
+        img = batch["img"]
+        if img.ndim != 4 or img.shape[1] != 4:
+            raise RuntimeError(
+                f"--ablate {mode} requires 4-channel input images, got shape "
+                f"{tuple(img.shape)}. Image-fusion (3ch) models cannot be "
+                f"ablated at validation time.")
+        for c in channels:
+            img[:, c] = img[:, c].mean(dim=(-2, -1), keepdim=True)
+        return batch
+
+    validator.preprocess = preprocess
+
+
 def TestValidateYolo(dataset, yolo_model, path_name, opts, log_file_path, option):
     start_time = datetime.now()
 
@@ -93,10 +122,16 @@ def TestValidateYolo(dataset, yolo_model, path_name, opts, log_file_path, option
     yaml_data['output_log_file'] = log_file_path
 
     args = get_cfg(cfg=DEFAULT_CFG, overrides=args)
-    # opt = yolo_detc.parse_opt()    
+    # opt = yolo_detc.parse_opt()
     # log(DEFAULT_CFG)
     # yolo_detc.val()
     validator = yolo_detc.DetectionValidator(args=args)
+    ablate = getattr(opts, 'ablate', None)
+    if ablate:
+        log(f"[{yolo_model}] - ABLATION VAL: replacing '{ablate}' channel(s) "
+            f"with per-image mean (modality-reliance probe)")
+        _wrap_validator_with_ablation(validator, ablate)
+        yaml_data['ablation'] = ablate
     validator(model=args.model)
 
     results_path = Path(validator.save_dir) / f'results.yaml'

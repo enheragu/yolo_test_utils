@@ -16,6 +16,8 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 import sys
 import glob
+import shutil
+import time
 import traceback
 
 from datetime import datetime
@@ -80,6 +82,43 @@ def _count_completed_iterations(resume_rel_path):
         except OSError:
             continue
     return count
+
+
+def wait_for_disk_space(path, poll_s=100):
+    """Disk preflight before each iteration: block until at least EEHA_MIN_FREE_GB
+    (default 10) is free on `path`'s filesystem, alerting via ntfy while paused."""
+    min_free_gb = float(os.getenv('EEHA_MIN_FREE_GB', '10'))
+    warned = False
+
+    while True:
+        try:
+            free_gb = shutil.disk_usage(path).free / (1024 ** 3)
+        except OSError:
+            return
+
+        if free_gb >= min_free_gb:
+            if warned:
+                log(f"[disk] {free_gb:.1f} GB free >= {min_free_gb} GB -> resuming.", bcolors.OKGREEN)
+                log_ntfy(
+                    title="Disk OK, resuming",
+                    msg=f"{free_gb:.1f} GB free on {path}. Tests resume in {getGPUTestIDTag()}.",
+                    tags="white_check_mark"
+                )
+            return free_gb
+
+        if not warned:
+            log_ntfy(
+                title="Low disk - tests paused",
+                msg=(
+                    f"Only {free_gb:.1f} GB free on {path} (< {min_free_gb} GB). "
+                    f"Tests PAUSED in {getGPUTestIDTag()}; free space to auto-resume."
+                ),
+                tags="warning"
+            )
+            warned = True
+
+        log(f"[disk] {free_gb:.1f} GB free < {min_free_gb} GB threshold -- pausing {poll_s}s.", bcolors.ERROR)
+        time.sleep(poll_s)
 
 
 def ask_yes_no(question):
@@ -231,6 +270,10 @@ if __name__ == '__main__':
                             log_ntfy(title="Pause tests", msg=f"Pause requested for tests in {getGPUTestIDTag()}.", tags = "")
                             sleep_until(init_time)
                             log_ntfy(title="Resume tests", msg=f"Pause finished for tests in {getGPUTestIDTag()}.", tags = "")
+
+                        # Disk preflight: pause (never start a run that could fill the disk and crash
+                        # mid-write, which corrupts the queue bookkeeping). Checks the checkpoint output FS.
+                        wait_for_disk_space(yolo_output_path_2)
 
                         id = getGPUTestID()
                         

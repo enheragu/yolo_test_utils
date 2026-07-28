@@ -63,6 +63,13 @@ def configArgParser():
                         help="Test name. Implies changes in the path in which it will be stored. Left to 'None' for a default test name.")
     parser.add_argument('-rt','--result-tag', dest='result_tag', default=None, type=str,
                         help="Optional tag for re-validation / cross-eval outputs (e.g. 'npzfix', 'cross_llvip'). Labels ntfy logs and the output subfolder; leave None for a normal run.")
+    parser.add_argument('--ablate', dest='ablate', default=None, type=str,
+                        choices=['thermal', 'visible'],
+                        help="Val-only: ablate one input modality at validation time by replacing "
+                             "the channel(s) with their per-image mean before the model (4-channel "
+                             "models: thermal = ch 3, visible = ch 0-2). Used to measure modality "
+                             "reliance of trained models (early/middle/late/split fusion). Combine "
+                             "with -rm val and --result-tag ablate_th / ablate_vis.")
     parser.add_argument('-df', '--dataset-format', dest='dformat', type=str, default=dataset_tags_default[1], choices=dataset_tags_default,
                         help=f"Format of the dataset to be generated. One of the following: {dataset_tags_default}")
     parser.add_argument('-d', '--dataset', dest='dataset', type=str, default=None,
