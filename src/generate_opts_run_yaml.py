@@ -52,6 +52,17 @@ ANOMALY_REPORT_CSV = "run_opts_anomaly_report.csv"
 ANOMALY_REPORT_TXT = "run_opts_anomaly_report.txt"
 DETAILED_COUNTS_CSV = "run_opts_detailed_counts.csv"
 EQ_ROOTS = {'no_equalization', 'th_equalization', 'rgb_equalization', 'rgb_th_equalization'}
+# The late-split trainings need their own dformat to build the 3-list train layout (half1/4ch +
+# half2/4ch_visible + half2/4ch_lwir), but they validate against the very same test set as the rest
+# (test-<cond>-80_20, 6549 night / 12515 day imgs; night rebuilt clean 2026-07-29, was 10036 mixed).
+# Collapse the tag so they share a table row.
+DATASET_TAG_ALIASES = {
+    'kaist_4ch_latesplit_80_20': 'kaist_80_20',
+    'llvip_4ch_latesplit_80_20': 'llvip_80_20',
+}
+# Modality-reliance probes: re-vals of an already trained model against a mono-modality variant of
+# its own test set. They get their own matrix rows so they don't hide the in-domain counts.
+MONO_TAGS = ('mono_lwir', 'mono_visible')
 IGNORED_TOP_LEVEL_DIRS = {"other"}
 IGNORED_VARIANCE_GROUP_DIRS = {"variance_llvip_fa_patches"}
 
@@ -83,6 +94,8 @@ def _is_ignored_relative_path(root_path, path_obj):
 
 def _infer_condition_from_text(text, fallback=None):
     value = (text or "").lower()
+    if "mixed" in value:
+        return "mixed"
     if "day" in value:
         return "day"
     if "night" in value:
@@ -111,6 +124,7 @@ def _infer_dataset_split_from_texts(*texts):
 
 def _normalize_dataset_tag(dataset, *fallback_texts):
     dataset = str(dataset or '')
+    dataset = DATASET_TAG_ALIASES.get(dataset, dataset)
     if dataset and not dataset.startswith('unknown_'):
         return dataset
 
@@ -121,7 +135,7 @@ def _normalize_dataset_tag(dataset, *fallback_texts):
 def _normalize_condition(condition, *fallback_texts):
     value = str(condition or '')
     lowered = value.lower()
-    if lowered in ('day', 'night'):
+    if lowered in ('day', 'night', 'mixed'):
         return lowered
 
     if lowered.startswith('unknown_condition'):
@@ -193,7 +207,7 @@ def _normalize_fusion_name(fusion, path_name, condition):
     }
     cleaned_tail = [
         t for t in tail
-        if t not in noise_tokens and t not in (condition, 'day', 'night')
+        if t not in noise_tokens and t not in (condition, 'day', 'night', 'mixed')
     ]
     if not cleaned_tail:
         return fusion
@@ -207,6 +221,21 @@ def _normalize_fusion_name(fusion, path_name, condition):
         return '_'.join([fusion] + cleaned_tail)
 
     return fusion
+
+
+def _training_fusion_of_parent(revalidation_run_opts_path):
+    """Fusion method of the training run a re-val subfolder hangs from (<rep>/<tag>/<run>/)."""
+    try:
+        rep_run_opts = Path(revalidation_run_opts_path).parents[2] / 'run_opts.yaml'
+        if not rep_run_opts.is_file():
+            return None
+        olist = (parseYaml(rep_run_opts) or {}).get('olist')
+    except Exception:
+        return None
+
+    if isinstance(olist, list):
+        return olist[0] if olist else None
+    return olist or None
 
 
 def _normalize_test_path(test_path):
@@ -614,6 +643,8 @@ def generate_run_opts_file(root):
             run_opts['clist'] = ['day']
         elif condition == 'night':
             run_opts['clist'] = ['night']
+        elif condition == 'mixed':
+            run_opts['clist'] = ['mixed']
         else:
             run_opts['clist'] = [f"unknown_condition args_data_name:{args_data.get('name', '')}"]
 
@@ -689,8 +720,20 @@ def gather_test_info(root):
             if not fusion:
                 fusion = 'unknown_fusion'
 
+            # re-validation tag: npzfix / cross_kaist / cross_llvip / mono_* (TestValidateYolo writes
+            # result_tag); plain trainings/vals have none -> 'train' (treated as in-domain).
+            tag = data.get('result_tag') or 'train'
+
+            # A re-val's olist names the dataset it was run against, which is not always the method
+            # the model was trained with: cross of a split_late model is enqueued as plain '4ch' (the
+            # split only exists at training time) and the mono probes as '4ch_lwir'/'4ch_visible'.
+            # Take the method from the training run they hang from so each re-val lands in its
+            # model's column; when both already agree (npzfix, most cross) this is a no-op.
+            if tag != 'train':
+                fusion = _training_fusion_of_parent(file_path) or fusion
+
             friendly_name = f"{dataset}_{fusion}_{condition}"
-            
+
             equalization_type = _expected_equalization_type(
                 data.get("rgb_eq", "none"),
                 data.get("thermal_eq", "none"),
@@ -700,10 +743,6 @@ def gather_test_info(root):
                 'no_equalization', 'th_equalization', 'rgb_equalization', 'rgb_th_equalization'
             }:
                 equalization_type = path_name_split[0]
-
-            # re-validation tag: npzfix / cross_kaist / cross_llvip (TestValidateYolo writes result_tag);
-            # plain trainings/vals have none -> 'train' (treated as in-domain).
-            tag = data.get('result_tag') or 'train'
 
             test_name = str(file_path).replace(str(root_path) + '/', '').replace('/run_opts.yaml', '')
             test_name = "/".join(test_name.split('/')[:-1])
@@ -805,6 +844,10 @@ def gather_test_info(root):
     # cell[model_ds][(eq, test_ds, cond)][fusion][tag] = count
     cell = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(int))))
     methods_seen = set()
+    # Modality-reliance probes get their own table: they are diagnostics over already trained models,
+    # so inside the coverage matrices they would only add rows of '-' that are not missing tests.
+    mono_cell = defaultdict(lambda: defaultdict(lambda: defaultdict(int)))
+    mono_methods = set()
     for test_name, conditions in sub_folder_tests_by_name.items():
         for eq_condition, test_info in conditions.items():
             content = test_info.get('content', {})
@@ -815,6 +858,10 @@ def gather_test_info(root):
             tag = content.get('tag', 'train')
             model_ds = content.get('model_dataset', 'unknown')
             count = test_info.get('count', 0)
+            if tag in MONO_TAGS:
+                mono_cell[(model_ds, eq_type, test_ds, condition)][fusion][tag] += count
+                mono_methods.add(fusion)
+                continue
             cell[model_ds][(eq_type, test_ds, condition)][fusion][tag] += count
             methods_seen.add(fusion)
 
@@ -858,6 +905,31 @@ def gather_test_info(root):
         log(f"\nMatrix — modelos entrenados en {str(model_ds).upper()} "
             f"(fila = validado con; '(cross)' = dataset contrario; in-domain: npzfix>train):\n{table}\n",
             bcolors.OKCYAN)
+
+    # ---- Modality-reliance probes, apart from the coverage matrices ------------------------------
+    # Only the methods that actually have probes get a column, so a missing cell here means a probe
+    # that was not run, never "a test that is not planned".
+    if mono_cell:
+        mono_methods_sorted = sorted(mono_methods)
+        headers = ["model / eq\ntest / cond"] + [f"{m}\n{t.replace('_', ' ')}"
+                                                 for m in mono_methods_sorted for t in MONO_TAGS]
+        rows = []
+        for rk in sorted(mono_cell.keys()):
+            model_ds, eq_type, test_ds, condition = rk
+            row = [f"model={model_ds} / {eq_type}\n{test_ds} / {condition}"]
+            for m in mono_methods_sorted:
+                for t in MONO_TAGS:
+                    v = mono_cell[rk].get(m, {}).get(t, 0)
+                    if 0 < v < 5:
+                        row.append(f"{bcolors.ERROR}{v}{bcolors.ENDC}{bcolors.OKCYAN}")
+                    else:
+                        row.append(v if v else empty_cell)
+                    detailed_rows_numeric.append([model_ds, t, eq_type, test_ds, condition, m, v])
+            rows.append(row)
+        colalign = ("center", "left") + ("center",) * (len(headers) - 1)
+        table = tabulate.tabulate(rows, headers=headers, tablefmt="fancy_grid", colalign=colalign, showindex=True)
+        log(f"\nModality-reliance probes (re-validación mono de modelos ya entrenados, "
+            f"NO son tests de campaña):\n{table}\n", bcolors.OKCYAN)
 
     detailed_csv_path = root_path / DETAILED_COUNTS_CSV
     with open(detailed_csv_path, 'w', newline='', encoding='utf-8') as csv_file:

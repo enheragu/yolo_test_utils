@@ -199,7 +199,7 @@ templates_cfg = {'coco': {'template': f"{dataset_config_path}/coco.yaml"},
 dataset_keys = list(class_data.keys())
 
 
-condition_list_default = ['day','night','all']
+condition_list_default = ['day','night','mixed','all']
 option_list_default = dataset_options_keys
 model_list_default = ['yoloNoTrained.pt','yoloCh1m.yaml','yoloCh2m.yaml','yoloCh3m.yaml','yoloCh4m.yaml','yolov8x.pt'] #['yolov8s.pt', 'yolov8m.pt', 'yolov8l.pt', 'yolov8x.pt']
 model_list_default += ['yoloCh4_early_v1m.yaml','yoloCh4_middle_v1m.yaml','yoloCh4_late_v1m.yaml','yoloCh4_late_split_v1m.yaml']

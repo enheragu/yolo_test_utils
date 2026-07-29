@@ -156,7 +156,7 @@ def evaluateOutputDataset(white_list = white_list, title = "dataset_info.txt"):
 
 
 set_info = {'day': {'sets': ['set00', 'set01', 'set02', 'set06', 'set07', 'set08'], 'num_img': 0, 'test': [], 'train': []},
-            'night': {'sets': ['set03', 'set04', 'set05', 'set06', 'set10', 'set11'], 'num_img': 0, 'test': [], 'train': []}}
+            'night': {'sets': ['set03', 'set04', 'set05', 'set09', 'set10', 'set11'], 'num_img': 0, 'test': [], 'train': []}}
 
 
 def evaluateInputDataset(title = 'input_dataset.txt'):
@@ -201,21 +201,26 @@ def evaluateInputDataset(title = 'input_dataset.txt'):
 """
     Generates set file with percentajes set
 """
-def splitDatsets():
+def splitDatsets(conditions = None, output_path = None):
     percentajes = [0.7,0.8,0.9]
+    if output_path is None:
+        output_path = f"{home}/eeha/yolo_test_utils/ImageSets/kaist_imageSets"
+    os.makedirs(output_path, exist_ok=True)
 
-    sets_img = {}
     for condition, values in set_info.items():
-        for folder_set in os.listdir(kaist_dataset_path):
+        if conditions is not None and condition not in conditions:
+            continue
+        sets_img = {}                                    # reset per condition (bugfix: was leaking day sets into night)
+        for folder_set in sorted(os.listdir(kaist_dataset_path)):
             if folder_set in values['sets']:
                 sets_img[folder_set] = []
-                for subfolder_set in os.listdir(os.path.join(kaist_dataset_path, folder_set)):
+                for subfolder_set in sorted(os.listdir(os.path.join(kaist_dataset_path, folder_set))):
                     path_set = os.path.join(kaist_dataset_path, folder_set, subfolder_set)
                     if os.path.isdir(path_set):
                         visible_folder = os.path.join(path_set, visible_folder_name)
                         if os.path.exists(visible_folder):
                             for root, dirs, files in os.walk(visible_folder):
-                                for file in files:
+                                for file in sorted(files):
                                     if file.endswith((".jpg", ".jpeg", ".png", ".npy", ".npz")):
                                         img_path_name = os.path.splitext(os.path.join(folder_set, subfolder_set, file))[0]
                                         sets_img[folder_set].append(img_path_name)
@@ -245,12 +250,12 @@ def splitDatsets():
                     values['train'] += [img]
                     num_added += 1
                                                 
-            file_name = f"kaist_imageSets/train-{condition}-{int(percentaje*100)}_{int(100-percentaje*100)}.txt"
+            file_name = os.path.join(output_path, f"train-{condition}-{int(percentaje*100)}_{int(100-percentaje*100)}.txt")
             with open(file_name, 'w') as file:
                 for item in values['train']:
                     file.write(item + '\n')
             
-            file_name = f"kaist_imageSets/test-{condition}-{int(percentaje*100)}_{int(100-percentaje*100)}.txt"
+            file_name = os.path.join(output_path, f"test-{condition}-{int(percentaje*100)}_{int(100-percentaje*100)}.txt")
             with open(file_name, 'w') as file:
                 for item in values['test']:
                     file.write(item + '\n')

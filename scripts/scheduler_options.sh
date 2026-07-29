@@ -326,7 +326,7 @@ function rsync_cache() {
 # (4ch late fusion)
 # eeha_schedule_new_test -c 'night' -o '4ch' -m 'yoloCh4_late_v1m.yaml' --test-name "Ch4_late_v1" --dataset-format "llvip_80_20" --path-name "variance_llvip_Ch4_late_v1" --iterations 3 --cache "disk"
 # (4ch split late fusion)
-# Need dataset update -> python src/Dataset/update_datset.py -df llvip_80_20 -o 4ch_visible 4ch_lwir
+# split_late_4ch auto-materializes (meta-option expands_to 4ch/4ch_visible/4ch_lwir in checkDataset) -- no manual update_datset step needed
 # eeha_schedule_new_test -c 'night' -o '4ch' -m 'yoloCh4_late_split_v1m.yaml' --test-name "Ch4_late_split_v1" --dataset-format "llvip_4ch_latesplit_80_20" --path-name "variance_llvip_Ch4_late_split_v1" --iterations 3 --cache "disk"
 # eeha_schedule_new_test -c 'night' -o '4ch' -m 'yoloCh4_late_split_v1m.yaml' --test-name "tmp_late_split" --dataset-format "llvip_4ch_latesplit_80_20" --path-name "tmp_split_test" --iterations 1 --cache "disk"
 # TEST # eeha_schedule_new_test -c 'night' -o '4ch' -m 'yoloCh4_late_split_v1m.yaml' --test-name "Ch4_late_split_v1" --dataset-format "llvip_4ch_latesplit_80_20" --path-name "0_tmp_late_split_test" --iterations 1 --cache "disk"

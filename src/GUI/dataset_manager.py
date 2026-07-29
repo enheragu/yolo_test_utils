@@ -42,7 +42,7 @@ cache_extension = '.yaml.cache'
 test_key_clean = [r'_4090[0-9]{0,2}', r'_3090[0-9]{0,2}', '_GPU3090', '_A30', r'_[0-9]{8,9}', r'_[0-9]{6}', r'_GPU[0-1]'] # Path tags to be cleared from key (merges tests from different GPUs). Leave empty for no merging
 
 
-_KNOWN_CONDITIONS = ('day', 'night', 'all')
+_KNOWN_CONDITIONS = ('day', 'night', 'mixed', 'all')
 _KNOWN_DATASETS = ('kaist', 'llvip')
 
 

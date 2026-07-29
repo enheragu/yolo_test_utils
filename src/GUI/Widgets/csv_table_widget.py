@@ -140,7 +140,7 @@ def _infer_condition(dataset, key):
     look for a day/night token anywhere in the run key; LLVIP groups without
     one are night by construction (the dataset has no daytime imagery)."""
     hay = f"{dataset}/{key}".lower()
-    for token in ('night', 'day'):
+    for token in ('mixed', 'night', 'day'):
         if any(seg.startswith(token) or f"_{token}" in seg for seg in hay.split('/')):
             return token
     if 'llvip' in hay:
