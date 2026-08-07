@@ -9,7 +9,7 @@ from tqdm import tqdm
 import tabulate
 
 from datetime import datetime
-from .id_tag import getGPUTestID
+from .id_tag import getGPUTestID, getGPUTestIDTag
 
 import logging
 
@@ -139,13 +139,22 @@ def log_ntfy(msg, success = True, title = None, tags = None):
         topic = os.getenv('NTFY_TOPIC')
 
         set_title = "Training execution " + ("finished" if success else "failed") if not title else title
+        # Prefijo de máquina (5080An / 5080Al / 4090...) en el título de TODAS las
+        # notificaciones (éxito incluido), para identificar qué máquina la manda.
+        _machine = getGPUTestIDTag()
+        if _machine:
+            set_title = f"[{_machine}] {set_title}"
         priority = "default" if success else "high"
         if not tags:
             set_tags = ("+1,partying_face" if success else "-1,man_facepalming")
         else:
             set_tags = tags
 
-        requests.post(f"https://ntfy.sh/{topic}", data =str(msg).encode(encoding='utf-8'),
+        # Timetag al inicio del cuerpo para saber CUANDO se envió la notificación (útil sobre todo
+        # en los fallos: el mensaje que llega al móvil no lo incluía).
+        set_msg = f"[{getTimetagNow()}] {msg}"
+
+        requests.post(f"https://ntfy.sh/{topic}", data =str(set_msg).encode(encoding='utf-8'),
                     headers={"Title": set_title, "Priority": priority, "Tags": set_tags
                     })
 
