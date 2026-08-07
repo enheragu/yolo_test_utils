@@ -23,7 +23,7 @@ if __name__ == "__main__":
 
 from utils import log, bcolors, updateSymlink
 # from .check_dataset import checkImageLabelPairs
-from Dataset.constants import dataset_options, dataset_keys, kaist_yolo_dataset_path, images_folder_name, labels_folder_name ,lwir_folder_name, visible_folder_name
+from Dataset.constants import dataset_options, dataset_keys, kaist_yolo_dataset_path, images_folder_name, labels_folder_name ,lwir_folder_name, visible_folder_name, set_matches_conditions
 from Dataset.th_equalization import th_equalization, rgb_equalization
 
 
@@ -39,6 +39,23 @@ def process_image(yolo_dataset_path, folder, combine_method, option_path, datase
     rgb_img = cv.imread(rgb_image_path)
     th_img = cv.imread(thermal_image_path, cv.IMREAD_GRAYSCALE) # It is enconded as BGR so still needs merging to Gray
 
+    # cv.imread puede devolver None de forma TRANSITORIA (contencion de disco o carrera durante el
+    # reset+regeneracion del dataset). Reintentar unas veces evita que un cvtColor sobre None tumbe
+    # todo el item de golpe. Si tras los reintentos sigue vacia, error CLARO con la ruta concreta
+    # (autodiagnosticable) en vez de un opaco '!_src.empty()' de OpenCV.
+    _retries = 0
+    while (rgb_img is None or th_img is None) and _retries < 5:
+        time.sleep(0.5)
+        if rgb_img is None:
+            rgb_img = cv.imread(rgb_image_path)
+        if th_img is None:
+            th_img = cv.imread(thermal_image_path, cv.IMREAD_GRAYSCALE)
+        _retries += 1
+    if rgb_img is None:
+        raise RuntimeError(f"[process_image] cv.imread devolvio None (imagen ausente/ilegible) tras {_retries} reintentos: {rgb_image_path}")
+    if th_img is None:
+        raise RuntimeError(f"[process_image] cv.imread devolvio None (imagen ausente/ilegible) tras {_retries} reintentos: {thermal_image_path}")
+
     start_time = time.perf_counter()
     
     th_img = th_equalization(th_img, thermal_eq)
@@ -52,7 +69,7 @@ def process_image(yolo_dataset_path, folder, combine_method, option_path, datase
     total_time = end_time - start_time
     return image_combined, total_time
 
-def make_dataset(option, dataset_format = 'kaist_coco', rgb_eq = 'none', thermal_eq = 'none', yolo_version_dataset_path = kaist_yolo_dataset_path, only_test = False):
+def make_dataset(option, dataset_format = 'kaist_coco', rgb_eq = 'none', thermal_eq = 'none', yolo_version_dataset_path = kaist_yolo_dataset_path, only_test = False, condition_list = None):
     if option not in dataset_options:
         log(f"[RGBThermalMix::make_dataset] Option {option} not found in dataset generation options. Not generating.", bcolors.WARNING)
         return
@@ -73,6 +90,8 @@ def make_dataset(option, dataset_format = 'kaist_coco', rgb_eq = 'none', thermal
              continue
         if only_test and not folder.startswith('test'):
             continue  # only_test: fuse only the test split(s), skip train-*
+        if not set_matches_conditions(folder, condition_list):
+            continue  # condition-scoped: skip splits of other conditions (day/mixed cuando se pide night, etc.)
 
         # Images as new dataset option to new path with its labels
         option_path = os.path.join(yolo_version_dataset_path,folder,option,images_folder_name)

@@ -69,7 +69,14 @@ def _count_completed_iterations(resume_rel_path):
     only AFTER trainer.train() returns; the crashed run lacks it. resume_rel_path is the crashed run
     path relative to runs/detect. NOTE: counts every complete iteration under the same path_name base
     -- intended, since those are iterations you already have toward the requested total."""
-    parent = os.path.dirname(os.path.join(yolo_output_path_2, resume_rel_path))
+    # Los reps los guarda ultralytics bajo SU propio SETTINGS['runs_dir']/detect (machine-specific:
+    # kaist-cvpr15/runs en la 4090, yolo_test_utils/runs en las 5080), porque TestTrainYolo pone
+    # args['name']=path_name y deja 'project' sin poner. Estaba hardcodeado a yolo_output_path_2, que
+    # en las 5080 apunta a kaist-cvpr15/runs/detect (VACIO alli) -> contaba siempre 0 -> el resume por
+    # corte re-lanzaba el total de iteraciones, DUPLICANDO. Derivar del runs_dir real vale para todas.
+    from ultralytics.yolo.utils import SETTINGS
+    real_detect_base = os.path.join(SETTINGS['runs_dir'], 'detect')
+    parent = os.path.dirname(os.path.join(real_detect_base, resume_rel_path))
     count = 0
     for sub in glob.glob(os.path.join(parent, '*', '')):
         results_yaml = os.path.join(sub, 'results.yaml')
@@ -101,7 +108,7 @@ def wait_for_disk_space(path, poll_s=100):
                 log(f"[disk] {free_gb:.1f} GB free >= {min_free_gb} GB -> resuming.", bcolors.OKGREEN)
                 log_ntfy(
                     title="Disk OK, resuming",
-                    msg=f"{free_gb:.1f} GB free on {path}. Tests resume in {getGPUTestIDTag()}.",
+                    msg=f"{free_gb:.1f} GB free on {path}. Tests resume.",
                     tags="white_check_mark"
                 )
             return free_gb
@@ -111,7 +118,7 @@ def wait_for_disk_space(path, poll_s=100):
                 title="Low disk - tests paused",
                 msg=(
                     f"Only {free_gb:.1f} GB free on {path} (< {min_free_gb} GB). "
-                    f"Tests PAUSED in {getGPUTestIDTag()}; free space to auto-resume."
+                    f"Tests PAUSED; free space to auto-resume."
                 ),
                 tags="warning"
             )
@@ -220,7 +227,8 @@ if __name__ == '__main__':
                              rgb_eq=opts.rgb_eq, thermal_eq=opts.thermal_eq,
                              distortion_correct=opts.distortion_correct,
                              relabeling=opts.relabeling,
-                             only_test=('val' in opts.run_mode and 'train' not in opts.run_mode))
+                             only_test=('val' in opts.run_mode and 'train' not in opts.run_mode),
+                             condition_list=condition_list)
 
                 dataset_config_list = generateCFGFiles(condition_list, option_list, dataset_tag = opts.dformat)
             else:
@@ -267,9 +275,9 @@ if __name__ == '__main__':
                         iter_start = datetime.now()
                         ret, init_time = isTimetableActive()
                         if not ret:
-                            log_ntfy(title="Pause tests", msg=f"Pause requested for tests in {getGPUTestIDTag()}.", tags = "")
+                            log_ntfy(title="Pause tests", msg=f"Pause requested for tests.", tags = "")
                             sleep_until(init_time)
-                            log_ntfy(title="Resume tests", msg=f"Pause finished for tests in {getGPUTestIDTag()}.", tags = "")
+                            log_ntfy(title="Resume tests", msg=f"Pause finished for tests.", tags = "")
 
                         # Disk preflight: pause (never start a run that could fill the disk and crash
                         # mid-write, which corrupts the queue bookkeeping). Checks the checkpoint output FS.
@@ -332,7 +340,7 @@ if __name__ == '__main__':
                                 pass
                             test_queue.add_new_test(next_test)
                             log("Env {stop_env_var} detected. Stopping execution.", bcolors.WARNING)
-                            log_ntfy(title="Stop requested", msg=f"Stop requested for tests in {getGPUTestIDTag()}.", tags = "")
+                            log_ntfy(title="Stop requested", msg=f"Stop requested for tests.", tags = "")
                             break
 
                         iter_dur = str(datetime.now() - iter_start).split('.')[0]  # h:mm:ss (this single test)
@@ -350,7 +358,9 @@ if __name__ == '__main__':
                         log(f"Options executed ({progress}) in {getGPUTestIDTag()} were:\n\t· {dataset = }\n\t· model: {model_disp};\n\t· run mode: {opts.run_mode} [{run_type}]; took {iter_dur}")
                         theq_msg = f"; with thermal_eq" if opts.thermal_eq != 'none' else ""
                         rgbeq_msg = f"; with rgb_eq" if opts.rgb_eq != 'none' else ""
-                        raw_msg = (f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {run_type} ({progress}) took {iter_dur} "
+                        # El timetag lo añade log_ntfy a TODAS las notificaciones (antes se ponía aquí
+                        # a mano, lo que lo duplicaba tras centralizarlo). No lo repitas en el cuerpo.
+                        raw_msg = (f"{run_type} ({progress}) took {iter_dur} "
                                    f"— {opts.dformat}; {os.path.basename(dataset)}; {model_disp}{theq_msg}{rgbeq_msg}.")
                         log_ntfy(raw_msg, success=True)
             monitor_threads_and_processes(terminate_process=True)
@@ -369,7 +379,7 @@ if __name__ == '__main__':
 
             theq_msg = f"; with thermal_eq" if opts.thermal_eq != 'none' else ""
             rgbeq_msg = f"; with rgb_eq" if opts.rgb_eq != 'none' else ""
-            raw_msg = f"Options failed (at index {index}/{opts.iterations}) in {getGPUTestIDTag()} were: dataset = {opts.dformat}; {os.path.basename(dataset)}; {model_list = }{theq_msg}{rgbeq_msg}."
+            raw_msg = f"Options failed (at index {index}/{opts.iterations}) were: dataset = {opts.dformat}; {os.path.basename(dataset)}; {model_list = }{theq_msg}{rgbeq_msg}."
             raw_msg += f"Catched exception: {e}"
             log_ntfy(raw_msg, success=False)
             test_queue.finished_test(False)
