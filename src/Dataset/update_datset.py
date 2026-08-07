@@ -24,7 +24,7 @@ if __name__ == "__main__":
 from utils import FileLock
 from utils import log, bcolors, parseYaml, dumpYaml, getTimetagNow, updateSymlink
 from Dataset.constants import dataset_options_keys, dataset_keys, kaist_path, kaist_yolo_dataset_path, llvip_yolo_dataset_path, llvip_path, repo_path
-from Dataset.constants import dataset_options, dataset_generated_cache, images_folder_name
+from Dataset.constants import dataset_options, dataset_generated_cache, images_folder_name, lwir_folder_name, set_matches_conditions
 from Dataset.KAIST.kaist_to_yolo_annotations import kaistToYolo
 from Dataset.LLVIP.llvip_to_yolo_annotations import llvipToYolo
 from Dataset.rgb_thermal_mix import make_dataset
@@ -103,24 +103,34 @@ def dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct
     dumpYaml(dataset_generated_cache, data, mode = "w+")
 
 
-def _option_materialized(dataset_yolo_path, option, only_test):
-    """True if <option>/images is non-empty in every required split (test-* if only_test, else all)."""
+def _option_materialized(dataset_yolo_path, option, only_test, condition_list=None):
+    """True if <option>/images is COMPLETE (count == base lwir/images) in every required split
+    (test-* if only_test, else all; restricted to condition_list when given).
+    Complete (not just non-empty): a partial/interrupted generation is NOT considered
+    materialized, so it gets completed (make_dataset's skip-if-exists fills the missing part)."""
     splits = [f for f in os.scandir(dataset_yolo_path)
-              if f.is_dir() and (not only_test or f.name.startswith('test'))]
+              if f.is_dir() and (not only_test or f.name.startswith('test'))
+              and set_matches_conditions(f.name, condition_list)]
     if not splits:
         return False
     for s in splits:
         imgs = os.path.join(s.path, option, images_folder_name)
+        base = os.path.join(s.path, lwir_folder_name, images_folder_name)
         if not os.path.isdir(imgs):
             return False
-        with os.scandir(imgs) as it:
-            if next(it, None) is None:
-                return False
+        try:
+            base_n = sum(1 for _ in os.scandir(base)) if os.path.isdir(base) else 0
+            opt_n = sum(1 for _ in os.scandir(imgs))
+        except OSError:
+            return False
+        # Vacío o parcial (menos imágenes que la base) -> NO materializado -> se completa.
+        if opt_n == 0 or opt_n < base_n:
+            return False
     return True
 
 
 def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', thermal_eq = 'none',
-                      distortion_correct = True, relabeling = True, only_test = False):
+                      distortion_correct = True, relabeling = True, only_test = False, condition_list = None):
 
     if options is None:
         log(f"[UpdateDataset::checkDataset] No options provided, no checking Kaist dataset", bcolors.WARNING)
@@ -188,11 +198,17 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
         # log(f"{dataset_yolo_path = }")
         # log(f"[UpdateDataset::checkDataset] {setfolders = };\n{options_found =}\n")
 
-        if 'lwir' not in options_found and 'visible' not in options_found:
-            log(f"[UpdateDataset::checkDataset] YOLO version dataset for {dataset_format} could not be found in {dataset_yolo_path}. Generating new labeling for both lwir and visible sets.")
-            
+        # ¿Está la base (lwir/visible) para la CONDICIÓN pedida? No basta con "algún set":
+        # si se generó day y ahora se pide night, la carpeta night no existe y HAY que crearla.
+        _cond_splits = [f for f in os.scandir(dataset_yolo_path)
+                        if f.is_dir() and set_matches_conditions(f.name, condition_list)]
+        _cond_base_ok = bool(_cond_splits) and all(
+            os.path.isdir(os.path.join(f.path, lwir_folder_name)) for f in _cond_splits)
+        if not _cond_base_ok:
+            log(f"[UpdateDataset::checkDataset] Base labeling for condition {condition_list} missing in {dataset_yolo_path}. Generating lwir/visible sets for that condition.")
+
             if 'kaist' in dataset_format:
-                kaistToYolo(dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, distortion_correct=distortion_correct, relabeling=relabeling)
+                kaistToYolo(dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, distortion_correct=distortion_correct, relabeling=relabeling, condition_list=condition_list)
             elif 'llvip' in dataset_format:
                 llvipToYolo(dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, distortion_correct=distortion_correct, relabeling=relabeling)
             # Update with new options
@@ -201,7 +217,7 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
             setfolders = [ f.path for f in os.scandir(dataset_yolo_path) if f.is_dir() ]
             options_found = [ f.name for f in os.scandir(setfolders[0]) if f.is_dir() ] if setfolders else []
         else:
-            log(f"[UpdateDataset::checkDataset] YOLO dataset for {dataset_format} found in {dataset_yolo_path}, no need to re-label it.")
+            log(f"[UpdateDataset::checkDataset] Base labeling for condition {condition_list} found in {dataset_yolo_path}, no re-label needed.")
         
         # log(f"{dataset_yolo_path = }")
         # log(f"[UpdateDataset::checkDataset] {setfolders = };\n{options_found =}\n")
@@ -210,7 +226,7 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
         # Check that needed versions exist or create them (scope = only_test ? test splits : all)
         for option in options:
             # Already materialized for the requested scope -> nothing to do
-            if _option_materialized(dataset_yolo_path, option, only_test):
+            if _option_materialized(dataset_yolo_path, option, only_test, condition_list):
                 log(f"[UpdateDataset::checkDataset] Option {option} already materialized for the requested scope. Skipping.")
                 continue
 
@@ -220,11 +236,11 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
                           if o != option
                           and dataset_options[o].get('version') == dataset_options[option].get('version')
                           and dataset_options[o].get('extension') == dataset_options[option].get('extension')
-                          and _option_materialized(dataset_yolo_path, o, only_test)), None)
+                          and _option_materialized(dataset_yolo_path, o, only_test, condition_list)), None)
             if equiv is not None:
                 log(f"[UpdateDataset::checkDataset] Option {option} is identical to '{equiv}' (same fusion fingerprint). Symlinking for the requested scope instead of regenerating.")
                 for split in os.scandir(dataset_yolo_path):
-                    if not split.is_dir() or (only_test and not split.name.startswith('test')):
+                    if not split.is_dir() or (only_test and not split.name.startswith('test')) or not set_matches_conditions(split.name, condition_list):
                         continue
                     equiv_path = os.path.join(split.path, equiv)
                     if os.path.exists(equiv_path):
@@ -236,7 +252,7 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
             log(f"[UpdateDataset::checkDataset] Generating option {option} (only_test={only_test}).")
             if "preprocess" in dataset_options[option]:
                 dataset_options[option]["preprocess"](dataset_format)
-            make_dataset(option=option, dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, yolo_version_dataset_path=dataset_yolo_path, only_test=only_test)
+            make_dataset(option=option, dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, yolo_version_dataset_path=dataset_yolo_path, only_test=only_test, condition_list=condition_list)
             dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling)
 
 if __name__ == '__main__':

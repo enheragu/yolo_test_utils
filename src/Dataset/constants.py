@@ -94,6 +94,28 @@ visible_folder_name = "visible"
 dataset_blacklist = ['test-all-01-Seq']
 dataset_whitelist = [] #['train-day-04', 'train-day-20', 'test-day-01', 'test-day-20', 'train-night-02', 'train-night-04', 'test-night-01', 'test-night-20']
 
+## Condition-scoped generation: a test only needs the splits of its own condition
+## (-c night / day). Generating the other conditions' heavy fusions is wasted work.
+## Filtro SEGURO por token: solo se salta un set si lleva un token de condición
+## (day/night/mixed) que NO es el pedido; los sets sin token (p.ej. llvip) nunca se saltan.
+_KNOWN_SET_CONDITIONS = ('day', 'night', 'mixed')
+def condition_of_set(set_name):
+    """Token de condición (day/night/mixed) presente en el nombre del set, o None."""
+    found = [c for c in _KNOWN_SET_CONDITIONS if c in set_name.split('-')]
+    return found[0] if found else None
+
+def set_matches_conditions(set_name, condition_list):
+    """True si el set debe generarse para las condiciones pedidas.
+    - Sin filtro (None/vacío/'all') -> True.
+    - Set sin token de condición (llvip, etc.) -> True (nunca se filtra).
+    - Con token -> solo si está en condition_list."""
+    if not condition_list or 'all' in condition_list:
+        return True
+    c = condition_of_set(set_name)
+    if c is None:
+        return True
+    return c in condition_list
+
 
 # Dict with tag-function to be used when generating different options
 dataset_options = {

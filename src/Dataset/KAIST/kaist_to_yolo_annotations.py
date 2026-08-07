@@ -26,7 +26,7 @@ if __name__ == "__main__":
     sys.path.append('./src/Dataset')
 
 from utils import updateSymlink
-from Dataset.constants import class_data, dataset_whitelist, dataset_blacklist, kaist_sets_paths, kaist_annotation_path, kaist_images_path, kaist_yolo_dataset_path
+from Dataset.constants import class_data, dataset_whitelist, dataset_blacklist, kaist_sets_paths, kaist_annotation_path, kaist_images_path, kaist_yolo_dataset_path, set_matches_conditions
 from Dataset.constants import images_folder_name, labels_folder_name, lwir_folder_name, visible_folder_name
 from Dataset.th_equalization import th_equalization, rgb_equalization
 from Dataset.KAIST.kaist_correction import generateCorrectedImage, generateCorrectedLabels, crop_w, crop_h
@@ -276,7 +276,7 @@ def upateProcessedSymlinks(pre_processed, data_set_name, line):
     
 
 def kaistToYolo(dataset_format = 'kaist_coco', rgb_eq = 'none', thermal_eq = 'none',
-                distortion_correct = True, relabeling = True):
+                distortion_correct = True, relabeling = True, condition_list = None):
     global class_data
 
     dataset_processed = 0
@@ -296,6 +296,8 @@ def kaistToYolo(dataset_format = 'kaist_coco', rgb_eq = 'none', thermal_eq = 'no
                 elif data_set_name in dataset_blacklist:
                     log(f"\t· Dataset {data_set_name} is in blacklist. Not processed")
                     continue
+                elif not set_matches_conditions(data_set_name, condition_list):
+                    continue  # condition-scoped: skip other conditions' sets (day/mixed cuando se pide night, etc.)
 
                 # log(f"\t[{dataset_processed}] Processing dataset {data_set_name}")
 
