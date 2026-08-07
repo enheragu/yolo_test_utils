@@ -91,7 +91,9 @@ def combine_rgbt_ssim_v2(visible, thermal, win_size=11):
 @save_image_if_path
 def combine_rgbt_sobel_weighted(visible, thermal, alpha=0.5):
     grad_thermal = filters.sobel(thermal)
-    grad_thermal_norm = (grad_thermal - grad_thermal.min()) / (grad_thermal.ptp() + 1e-8)  # Normalizar a [0,1]
+    # np.ptp(x) en vez de x.ptp(): el metodo ndarray.ptp() fue eliminado en numpy>=2.0
+    # (5080: numpy 2.4.6 -> AttributeError). np.ptp funciona igual en numpy<2 y >=2 (mismo resultado).
+    grad_thermal_norm = (grad_thermal - grad_thermal.min()) / (np.ptp(grad_thermal) + 1e-8)  # Normalizar a [0,1]
 
     # Fusión ponderada por el gradiente
     fused = np.empty_like(visible, dtype=float)
