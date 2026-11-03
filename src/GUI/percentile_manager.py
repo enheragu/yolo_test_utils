@@ -21,10 +21,20 @@ from utils import log, bcolors
 # pr_data_best fields that are curves (list-of-class-lists, each 1000 pts).
 # Note: bare 'p'/'r'/'f1' in YOLO output are per-class SCALARS (max precision/recall/F1),
 # NOT curves — those live in 'p_plot'/'r_plot'/'f1_plot'. We treat them separately below.
-_CURVE_TAGS = ('py', 'p_plot', 'r_plot', 'f1_plot', 'mr_plot', 'mrfppi_plot')
+# The PR precision envelope is 'py_plot' in current results ('py' in old caches); both get the recall mask.
+_PR_TAGS = ('py', 'py_plot')
+_CURVE_TAGS = _PR_TAGS + ('p_plot', 'r_plot', 'f1_plot', 'mr_plot', 'mrfppi_plot')
 
 # pr_data_best fields that are per-class scalar lists ([first_class_value, ...]).
 _SCALAR_TAGS = ('mr', 'lamr', 'fppi', 'p', 'r', 'f1')
+
+# Scalars that are rates: their fitted percentile is bounded to [0, 1], as the curves are (FPPI and counts are not).
+_RATE_SCALARS = {'mAP50', 'mAP50-95', 'mAP75', 'mP', 'mR', 'P', 'R', 'mAP50_coco', 'mAP75_coco', 'mAP50-95_coco',
+                 'mr', 'lamr', 'p', 'r', 'f1'}
+
+
+def _bounded(metric, value):
+    return min(max(value, 0.0), 1.0) if metric in _RATE_SCALARS else value
 
 
 def _ppf_scalar(values, p):
@@ -46,6 +56,8 @@ def _ppf_curve(trial_curves, p):
 
     Points where all trials are NaN remain NaN. Points where only one trial
     contributed get the mean back (std=0, so the normal collapses to a delta).
+    Every curve is a rate (precision, recall, F1, miss rate), so the fitted
+    percentile is bounded to [0, 1]: where most trials sit at 1 it would exceed it.
     """
     nc = len(trial_curves[0])
     result = []
@@ -62,7 +74,7 @@ def _ppf_curve(trial_curves, p):
             # Where std=0 the distribution is a delta — ppf collapses to mean.
             # Calling scipy with scale=0 triggers "-inf * 0 = NaN" internally.
             ppf  = np.where(stds == 0, means, scipy_norm.ppf(p, means, stds))
-        result.append(ppf.tolist())
+        result.append(np.clip(ppf, 0.0, 1.0).tolist())   # NaN stays NaN
     return result
 
 
@@ -158,7 +170,7 @@ class PercentileManager:
 
                 n_pts = len(curves[0])
 
-                if tag == 'py':
+                if tag in _PR_TAGS:
                     # Mask where recall didn't reach (same logic as variance_compare_tab)
                     r_list = pr.get('r_plot') or []
                     masked = []
@@ -178,20 +190,20 @@ class PercentileManager:
         val_classes = reference['validation_best'].get('data', {})
         if cls not in val_classes:
             cls = next(iter(val_classes), 'all')
-        synth_class = {m: _ppf_scalar(v, p) for m, v in val_scalars.items()}
+        synth_class = {m: _bounded(m, _ppf_scalar(v, p)) for m, v in val_scalars.items()}
 
         # ── Build synthetic pr_data (scalars + curves) ────────────────
         synth_pr = dict(reference.get('pr_data_best', {}))  # copy non-computed fields
         for metric in _SCALAR_TAGS:
             if metric in pr_scalars:
-                synth_pr[metric] = [_ppf_scalar(pr_scalars[metric], p)]
+                synth_pr[metric] = [_bounded(metric, _ppf_scalar(pr_scalars[metric], p))]
         for tag, trial_list in pr_curves.items():
             if trial_list:
                 synth_pr[tag] = _ppf_curve(trial_list, p)
 
         # train_data: copy reference and blank out fields that have no percentile meaning
         # (a "best epoch index" of a fitted normal distribution is not meaningful).
-        synth_train = dict(reference['train_data'])
+        synth_train = dict(reference.get('train_data') or {})
         synth_train['epoch_best_fit_index'] = '-'
 
         synth_data = {
@@ -199,7 +211,7 @@ class PercentileManager:
             'pr_data_best':    synth_pr,
             'train_data':      synth_train,
             'n_images':        reference['n_images'],
-            'pretrained':      reference['pretrained'],
+            'pretrained':      reference.get('pretrained', ''),
             'n_classes':       reference.get('n_classes', 0),
             'dataset_tag':     reference.get('dataset_tag', ''),
             'device_type':     reference.get('device_type', ''),

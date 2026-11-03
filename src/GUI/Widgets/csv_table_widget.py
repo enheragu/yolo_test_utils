@@ -135,6 +135,23 @@ class ColumnSelectorDialog(QDialog):
 
 TABLE_DECIMAL_PRECISION="{:.5f}"
 
+
+def _number(value):
+    """Table cell of a metric that may be missing (e.g. COCO metrics of a test set without ground truth)."""
+    return TABLE_DECIMAL_PRECISION.format(value) if value is not None else ''
+
+
+def _secondary(data, metric):
+    """MR / LAMR / FPPI cell: older result formats and runs without true positives may lack them, which must not
+    drop the run from the table (missing primary metrics still do)."""
+    return _number((data['pr_data_best'].get(metric) or [None])[0])
+
+
+def _identity(key, is_group, val_tag):
+    """Group / Rep / Tag columns from a key '<eq>/<group>[@<tag>]/<rep>' (or a group key '<eq>/<group>[@<tag>]')."""
+    group, rep = (key, '') if is_group else key.rsplit('/', 1)
+    return group, rep, val_tag or ''
+
 def _infer_condition(dataset, key):
     """Last-resort day/night inference when parse_dataset_name failed:
     look for a day/night token anywhere in the run key; LLVIP groups without
@@ -341,7 +358,8 @@ class TrainCSVDataTable(QWidget):
         row_list = [['Label', 'Model', 'Condition', 'Type', 'P', 'R', 'mAP50', 'mAP50-95', 'MR', 'LAMR', 'FPPI',
                      'Class', 'Best epoch (index)', 'Train Duration (h)',
                      'Pretrained', 'Deterministic', 'Batch Size', 'Train Img', 'Val Img',
-                     'Instances', 'Num Classes', 'Dataset', 'Device', 'Date', 'Title', 'Group Key']]
+                     'Instances', 'Num Classes', 'Dataset', 'Device', 'Date', 'Title', 'Group Key',
+                     'Group', 'Rep', 'Tag', 'mAP50 (COCO)', 'mAP50-95 (COCO)']]
         row_list_averaged = [row_list[0]]  # Same header so _filter_columns works with preset column names
 
         info_dict = self.dataset_handler.getInfo()
@@ -398,9 +416,9 @@ class TrainCSVDataTable(QWidget):
                                     TABLE_DECIMAL_PRECISION.format(data_class.get('R', data_class.get(f"mR"))), 
                                     TABLE_DECIMAL_PRECISION.format(data_class['mAP50']), 
                                     TABLE_DECIMAL_PRECISION.format(data_class['mAP50-95']), 
-                                    TABLE_DECIMAL_PRECISION.format(data['pr_data_best']['mr'][0]),
-                                    TABLE_DECIMAL_PRECISION.format(data['pr_data_best']['lamr'][0]),
-                                    TABLE_DECIMAL_PRECISION.format(data['pr_data_best']['fppi'][0]),
+                                    _secondary(data, 'mr'),
+                                    _secondary(data, 'lamr'),
+                                    _secondary(data, 'fppi'),
                                     class_type, 
                                     data['train_data']['epoch_best_fit_index'],
                                     f"{data['train_data']['train_duration_h']:.2f}",
@@ -415,7 +433,10 @@ class TrainCSVDataTable(QWidget):
                                     data['device_type'],
                                     date_tag,
                                     test_title,
-                                    real_key.split("/")[0]])
+                                    real_key.split("/")[0],
+                                    *_identity(real_key, key != real_key, info_dict.get(key, {}).get('val_tag')),
+                                    _number(data_class.get('mAP50_coco')),
+                                    _number(data_class.get('mAP50-95_coco'))])
             except KeyError as e:
                 log(f"[{self.__class__.__name__}] Key error problem generating CSV for {key}. Row wont be generated. Missing key in data dict: {e}", bcolors.ERROR)
                 self.dataset_handler.markAsIncomplete(key)
@@ -434,6 +455,8 @@ class TrainCSVDataTable(QWidget):
             mr_vec = []
             lamr_vec = []
             fppi_vec = []
+            coco50_vec = []
+            coco5095_vec = []
             for key in keys:
                 data = self.dataset_handler[key]
                 if not data:
@@ -441,9 +464,9 @@ class TrainCSVDataTable(QWidget):
                 try:
                     bestfit_epoch_vec.append(data['train_data']['epoch_best_fit_index'])
                     train_duration_vec.append(data['train_data']['train_duration_h'])
-                    mr_vec.append(data['pr_data_best']['mr'][0])
-                    lamr_vec.append(data['pr_data_best']['lamr'][0])
-                    fppi_vec.append(data['pr_data_best']['fppi'][0])
+                    mr_vec.append(data['pr_data_best'].get('mr', [np.nan])[0])
+                    lamr_vec.append(data['pr_data_best'].get('lamr', [np.nan])[0])
+                    fppi_vec.append(data['pr_data_best'].get('fppi', [np.nan])[0])
                     # Per-run scalar metrics MUST be read inside the class loop:
                     # reading them from the enclosing scope reused the data_class
                     # of the previous iteration (or previous group), corrupting
@@ -456,6 +479,8 @@ class TrainCSVDataTable(QWidget):
                         mAP50_vec.append(data_class['mAP50'])
                         mAP50_95_vec.append(data_class['mAP50-95'])
                         instances_vec.append(data_class['Instances'])
+                        coco50_vec.append(data_class.get('mAP50_coco', np.nan))
+                        coco5095_vec.append(data_class.get('mAP50-95_coco', np.nan))
 
                 except KeyError as e:
                     log(f"[{self.__class__.__name__}] Key error problem generating averaged CSV for {key}. It wont be generated. Missing key in data dict: {e}", bcolors.ERROR)
@@ -519,7 +544,10 @@ class TrainCSVDataTable(QWidget):
                             data['device_type'],
                             date_tag,
                             test_title,
-                            keys[0].split('/')[0] if keys else group])
+                            keys[0].split('/')[0] if keys else group,
+                            *_identity(group, True, info_dict.get(keys[0], {}).get('val_tag') if keys else None),
+                            _pm(coco50_vec),
+                            _pm(coco5095_vec)])
                 
 
         # Remove synthetic percentile entries injected by getDataDictToPlot

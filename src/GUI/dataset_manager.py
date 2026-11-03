@@ -34,12 +34,80 @@ from config import yolo_output_path, yolo_output_path_2
 from GUI.compute_plot_data import compute_plot_data
 from utils import parseYaml, dumpYaml
 from utils import log, bcolors
+from utils.coco_eval import coco_eval_for, is_zero_validation
 
 data_file_name = "results.yaml"
+# results.yaml lost its pr_data_0 block to the dumpYaml bug (~2026-05-16); results_reconstructed.yaml
+# is a complete superset (original metadata + recomputed pr_data_0). See scripts/reconstruct_results.py.
+recon_file_name = "results_reconstructed.yaml"
 ignore_file_name = "EEHA_GUI_IGNORE" # If a file is found in path with this name the folder would be ignored
 cache_path = f"{os.getenv('HOME')}/.cache/eeha_gui_cache"
 cache_extension = '.yaml.cache'
-test_key_clean = [r'_4090[0-9]{0,2}', r'_3090[0-9]{0,2}', '_GPU3090', '_A30', r'_[0-9]{8,9}', r'_[0-9]{6}', r'_GPU[0-1]'] # Path tags to be cleared from key (merges tests from different GPUs). Leave empty for no merging
+test_key_clean = [r'_4090[0-9]{0,2}', r'_3090[0-9]{0,2}', '_GPU3090', '_A30', r'_[0-9]{8,9}', r'_[0-9]{6}', r'_5080[A-Za-z]{0,2}', r'_GPU[0-1]'] # Path tags to be cleared from key (merges tests from different GPUs). Leave empty for no merging
+
+# --- Tagged (re-)validation runs ---------------------------------------------------------------
+# A validation launched with `--result-tag <tag>` (see argument_parser / run_scheduled_test) stores
+# its output in `<training rep>/<tag>/<run>/results.yaml`: the SAME trained model evaluated under
+# different conditions -- on the other dataset (cross_kaist / cross_llvip), with one modality
+# ablated (mono_lwir / mono_visible), on a distorted test set (dist75)... Those runs hold ONLY
+# validation data, no training data of their own.
+# Detection is structural (a results file whose grandparent directory is itself a training rep), so
+# a new tag shows up in the GUI without touching this code.
+VAL_TAG_SEP = '@'               # a tagged run is keyed under the virtual model '<model><SEP><tag>'
+FOLDED_VAL_TAGS = ('npzfix',)   # tags that REPLACE the parent validation instead of being listed apart
+
+
+def split_val_tag(model):
+    """'variance_kaist_fa_night@cross_llvip' -> ('variance_kaist_fa_night', 'cross_llvip')."""
+    if VAL_TAG_SEP in model:
+        base, tag = model.rsplit(VAL_TAG_SEP, 1)
+        return base, tag
+    return model, None
+
+
+def val_tag_from_key(key):
+    """Validation tag encoded in a dataset key, or None for plain training runs."""
+    for segment in str(key).split('/'):
+        _, tag = split_val_tag(segment)
+        if tag:
+            return tag
+    return None
+
+
+def results_file_in(path):
+    """Path to the results file of a run directory (reconstructed preferred), or None."""
+    for name in (recon_file_name, data_file_name):
+        candidate = os.path.join(path, name)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def tagged_val_run(run_dir):
+    """Detect the `<rep>/<tag>/<run>` layout of a tagged validation run.
+
+    Returns (tag, rep_dir, rep results file) when `run_dir` sits two levels below a training rep
+    (i.e. its grandparent holds a results file), and (None, None, None) for a plain training run.
+    """
+    tag_dir = os.path.dirname(run_dir)
+    rep_dir = os.path.dirname(tag_dir)
+    train_path = results_file_in(rep_dir)
+    if not train_path:
+        return None, None, None
+    return os.path.basename(tag_dir), rep_dir, train_path
+
+
+def build_ax_label(title, model):
+    """Legend/table label of an entry.
+
+    The plots strip everything from the '(' on (the group is told apart by colour), so the
+    validation tag has to live OUTSIDE the parentheses or a cross/mono entry would be
+    indistinguishable from the training it comes from in every legend.
+    """
+    _, method, _ = parse_dataset_name(title)
+    base_model, val_tag = split_val_tag(model)
+    tag_label = f" [{val_tag}]" if val_tag else ""
+    return f"{method.upper()}".strip() + tag_label + f" ({base_model.replace('_sameseed','')})"
 
 
 _KNOWN_CONDITIONS = ('day', 'night', 'mixed', 'all')
@@ -96,14 +164,26 @@ def extract_common_dataset_condition(info_dict, keys):
                 if ik.startswith(f"{k}/"):
                     info = iinfo
                     break
+        # The validation tag is dropped from the segments here (it is handled below): without that,
+        # 'kaist_late_4ch_night@cross_llvip' no longer ends in a known condition and the run would
+        # lose its day/night tag.
+        def _clean(seg):
+            return split_val_tag(seg.replace('variance_', ''))[0]
+
         if info:
-            candidates.append(info.get('title', ''))
-            candidates += [seg.replace('variance_', '') for seg in info.get('group_path', [])]
+            candidates.append(_clean(info.get('title', '')))
+            candidates += [_clean(seg) for seg in info.get('group_path', [])]
         # Always try the raw key string too — covers synthetic/percentile keys
         # and bare group prefixes when info_dict has no match.
-        candidates += [seg.replace('variance_', '') for seg in str(k).split('/')]
+        candidates += [_clean(seg) for seg in str(k).split('/')]
 
-        ds_found, cond_found = None, None
+        # A cross-dataset re-validation measures on ANOTHER dataset than the one its model was
+        # trained on, so the tag ('...@cross_llvip') is what says where the numbers come from and it
+        # must win over the group name ('variance_kaist_...') when titling the plots. Tags that name
+        # no dataset (mono_*, dist*) leave the model's own dataset in place.
+        key_tags = [tag for tag in (split_val_tag(seg)[1] for seg in str(k).split('/')) if tag]
+        ds_found = next((ds for tag in key_tags for ds in _KNOWN_DATASETS if ds in tag), None)
+        cond_found = None
         for c in candidates:
             ds, _, cond = parse_dataset_name(c)
             if ds in _KNOWN_DATASETS and ds_found is None:
@@ -137,44 +217,150 @@ def parseCSV(file_path):
         return data_by_columns
     
     
+# Keys of a validation-only results.yaml that describe the VALIDATION RUN itself (as opposed to the
+# training that produced the model): they travel with the overlay so a cross/mono/dist entry reports
+# the test set it was really evaluated on (e.g. a KAIST model cross-validated on LLVIP must show
+# dataset_tag llvip_80_20 and its 3463 val images, not the KAIST ones).
+val_run_keys = ('dataset_tag', 'pr_epoch', 'val_epoch', 'ablation', 'distortion_correct',
+                'thermal_equalization', 'rgb_equalization', 'fusion_metadata', 'output_log_file')
+
+
+def overlayValidation(data, val):
+    """Overlay the validation of a val-only results.yaml (`val`) onto a training one (`data`).
+
+    `data` keeps everything describing the TRAINING (train_data, dataset_info, system_data,
+    pretrained, n_images['train']...); every block describing the validation is replaced by the
+    one of `val`. Returns False --leaving `data` untouched-- when `val` has no usable validation.
+    """
+    val_blocks = [k for k in val if k.startswith('pr_data_') or k.startswith('validation_')]
+    if not (any(k.startswith('pr_data_') for k in val_blocks) and
+            any(k.startswith('validation_') for k in val_blocks)):
+        return False
+
+    for key in [k for k in data if k.startswith('pr_data_') or k.startswith('validation_')]:
+        del data[key]  # the training's own curves: other epochs, possibly another test set
+    for key in val_blocks:
+        data[key] = val[key]
+    for key in val_run_keys:
+        if key in val:
+            data[key] = val[key]
+    n_images = dict(data.get('n_images') or {})
+    n_images.update(val.get('n_images') or {})  # a val-only run records just the 'val' split
+    data['n_images'] = n_images
+    return True
+
+
+# A val-only run in which no prediction is a true positive at any IoU (e.g. a late-fusion model fed
+# the visible image alone at night) has a complete validation_ block, with every metric at exactly 0,
+# but no pr_data_ block: the fork only writes the curves when there is some true positive. It is a
+# finished measurement, not an incomplete run, so it gets the curves that follow from having no true
+# positive: P, R, F1 and AP at 0 and miss rate at 1 (LAMR 1). FPPI needs the confidence of every false
+# positive, which these runs do not store, so it is reported as not available (NaN).
+PR_CURVE_POINTS = 1000  # confidence grid of the fork's curves (np.linspace(0, 1, 1000))
+AP_IOU_POINTS = 10      # AP at IoU 0.50:0.05:0.95
+
+def fillZeroValidationPR(val):
+    """Add to a val-only results.yaml (`val`) the pr_data_ block of a run without true positives.
+
+    Returns False, leaving `val` untouched, unless it has no pr_data_ block and its validation is
+    complete (images, instances and all metrics present) with every metric at exactly 0, so any other
+    case, incomplete runs included, keeps being handled as before.
+    """
+    epoch = val.get('val_epoch', 1)
+    if any(k.startswith('pr_data_') for k in val):
+        return False
+    rows = (val.get(f'validation_{epoch - 1}') or {}).get('data') or {}
+    metrics = rows.get('all') or {}
+    scores = [v for k, v in metrics.items() if k not in ('Images', 'Instances')]
+    if not ((metrics.get('Images') or 0) > 0 and (metrics.get('Instances') or 0) > 0 and
+            {'mAP50', 'mAP50-95', 'mP', 'mR'} <= metrics.keys() and all(v == 0 for v in scores)):
+        return False
+    names = dict(enumerate([k for k in rows if k != 'all'] or ['all']))
+    curve = lambda v: [[v] * PR_CURVE_POINTS for _ in names]
+    value = lambda v: [v] * len(names)
+    val[f'pr_data_{epoch - 1}'] = {
+        'names': names, 'max_f1_index': 0, 'ap_plot': [[0.0] * AP_IOU_POINTS for _ in names],
+        'p_plot': curve(0.0), 'r_plot': curve(0.0), 'f1_plot': curve(0.0), 'py_plot': curve(0.0),
+        'mr_plot': curve(1.0), 'mrfppi_plot': curve(1.0), 'p': value(0.0), 'r': value(0.0),
+        'f1': value(0.0), 'true_positives': value(0.0), 'mr': value(1.0), 'lamr': value(1.0),
+        'fppi': value(float('nan'))}
+    val['pr_epoch'] = epoch
+    return True
+
+
+# Standard COCO metrics (pycocotools, utils/coco_eval.py) of the validation an entry shows: read from the
+# coco_eval.json that src/coco_eval_validations.py writes next to its predictions or, for a validation without one,
+# evaluated here and kept only in the cache (the GUI never writes in the run folders). They are added to every class
+# entry of validation_best as mAP50_coco / mAP75_coco / mAP50-95_coco, next to the YOLO validator's metrics.
+def addCocoMetrics(data_filtered, folder, key):
+    classes = (data_filtered.get('validation_best') or {}).get('data') or {}
+    ref = classes.get('all') or next(iter(classes.values()), {})
+    try:
+        coco = coco_eval_for(folder, ref.get('Images'), ref.get('Instances'), write=False,
+                             zero_validation=is_zero_validation(ref))
+    except Exception as e:
+        log(f"[{inspect.currentframe().f_code.co_name}] COCO evaluation failed for {key}: {e}", bcolors.WARNING)
+        return
+    if coco:
+        for metrics in classes.values():
+            metrics.update({'mAP50_coco': coco['AP50'], 'mAP75_coco': coco['AP75'], 'mAP50-95_coco': coco['AP50-95']})
+
+
 # Gets filtered data from YAML file
 def getResultsYamlData(dataset):
-    data = parseYaml(dataset['path'])
+    # Two flavours of entry, one single merge:
+    #  · plain training run -> its own results.yaml, optionally with the validation of a corrected
+    #    re-run (npzfix) overlaid on top (see find_results_file).
+    #  · tagged re-validation (cross_*, mono_*, dist*...) -> it has NO training of its own, it just
+    #    re-evaluates the model of its parent rep, so the parent's results.yaml is the base and this
+    #    run's validation is overlaid on top.
+    # In both cases RAW files are never modified: the merge only happens in memory/cache.
+    train_path = dataset.get('train_path')
+    base_path = train_path if train_path and os.path.exists(train_path) else dataset['path']
+    overlay_path = dataset['path'] if base_path != dataset['path'] else dataset.get('val_override_path')
+
+    data = parseYaml(base_path)
     data_filtered = {}
+    shown = base_path   # results file whose validation the entry shows (the overlay one when it is applied)
     if not data:
         log(f"[{inspect.currentframe().f_code.co_name}] Empty data in {dataset['key']}).", bcolors.ERROR)
         return {}
 
-    # If a corrected-validation re-run (npzfix) exists for this rep, overlay ONLY its validation
-    # blocks (pr_data_*/validation_* + the pr/val epoch counters) on top of the original training
-    # data. train_data, results.csv, args, dataset_info, etc. stay the original ones. The npzfix
-    # results.yaml is val-only (no train_data), so a field-level merge is required, not a swap.
-    override = dataset.get('val_override_path')
-    if override and os.path.exists(override):
-        npz = parseYaml(override)
-        if npz:
-            val_keys = [k for k in npz if k.startswith('pr_data_') or k.startswith('validation_')]
-            has_pr = any(k.startswith('pr_data_') for k in val_keys)
-            has_val = any(k.startswith('validation_') for k in val_keys)
-            if has_pr and has_val:
-                for k in val_keys:
-                    data[k] = npz[k]
-                for k in ('pr_epoch', 'val_epoch'):
-                    if k in npz:
-                        data[k] = npz[k]
+    if overlay_path and os.path.exists(overlay_path):
+        val = parseYaml(overlay_path)
+        if val and dataset.get('val_tag') and fillZeroValidationPR(val):
+            data['zero_tp_validation'] = True
+            log(f"[{inspect.currentframe().f_code.co_name}] No true positive in {overlay_path}: zero curves ({dataset['key']}).")
+        if val and overlayValidation(data, val):
+            shown = overlay_path
+            if not dataset.get('val_tag'):
                 data['npz_shape_fixed'] = True
-            else:
-                log(f"[{inspect.currentframe().f_code.co_name}] npzfix override {override} lacks pr_data_/validation_ blocks; using original validation for {dataset['key']}.", bcolors.WARNING)
+        else:
+            log(f"[{inspect.currentframe().f_code.co_name}] Validation overlay {overlay_path} lacks pr_data_/validation_ blocks ({dataset['key']}).", bcolors.WARNING)
+            if dataset.get('val_tag'):
+                return {}  # a tagged entry without its own validation has nothing to show
 
     data_filtered = compute_plot_data(data, dataset)
-    if data.get('npz_shape_fixed'):
-        data_filtered['npz_shape_fixed'] = True
+    for marker in ('npz_shape_fixed', 'zero_tp_validation'):
+        if data.get(marker) and data_filtered:  # never turn a dropped entry ({}) into a non-empty one
+            data_filtered[marker] = True
+    if data_filtered:
+        addCocoMetrics(data_filtered, os.path.dirname(shown), dataset['key'])
     return data_filtered
                         
 
+def trainingDir(dataset):
+    """Directory holding the training artifacts (results.csv, args.yaml) of an entry.
+
+    For a tagged re-validation that is its parent rep: the training curves and args of the model
+    being re-evaluated are the parent's ones, the tagged run only adds validation metrics.
+    """
+    return os.path.dirname(dataset.get('train_path') or dataset['path'])
+
+
 def getCSVData(dataset):
     # sibling files derived from the dir (robust to results.yaml or results_reconstructed.yaml)
-    csv_path = os.path.join(os.path.dirname(dataset['path']), 'results.csv')
+    csv_path = os.path.join(trainingDir(dataset), 'results.csv')
     if os.path.exists(csv_path):
         data= parseCSV(csv_path)
         return {'csv_data': data}
@@ -183,7 +369,7 @@ def getCSVData(dataset):
         return {}
     
 def getArgsYamlData(dataset):
-    arg_path = os.path.join(os.path.dirname(dataset['path']), 'args.yaml')
+    arg_path = os.path.join(trainingDir(dataset), 'args.yaml')
     data_filtered = {}
     if os.path.exists(arg_path):
         try:
@@ -268,42 +454,53 @@ def find_results_file(search_path_list = [yolo_output_path], file_name = data_fi
                 continue
 
             if file_name in files:
-                # Prefer reconstructed results when present. results.yaml lost its
-                # pr_data_0 block to the dumpYaml bug (~2026-05-16); results_reconstructed.yaml
-                # is a complete superset (original metadata + recomputed pr_data_0).
-                # See scripts/reconstruct_results.py.
-                recon_name = "results_reconstructed.yaml"
-                abs_path = os.path.join(root, recon_name if recon_name in files else file_name)
+                # Prefer reconstructed results when present (complete superset, see recon_file_name).
+                abs_path = os.path.join(root, recon_file_name if recon_file_name in files else file_name)
                 if "validate" in abs_path: # Avoid validation tests, only training
                     log(f"[find_results_file] Validate tests are to be ignored: {abs_path}.", bcolors.WARNING)
                     continue
-                group_path = root.replace(search_path,'').strip('/').split("/")[:-2]
-                name = abs_path.split("/")[-2]
-                title = abs_path.split("/")[-2]
-                model = abs_path.split("/")[-3]
 
-                # Corrected-validation re-runs live in a 'npzfix' subfolder of their training rep
-                # (<rep>/npzfix/<run>/results.yaml). Fold them into the parent rep instead of listing
-                # a separate 'npzfix' model: remember the latest re-run so its validation metrics can
-                # be overlaid onto the parent below (training data stays the original). The cross_*
-                # re-runs are intentionally left as their own separate entries.
-                if model == "npzfix":
-                    parent_rep_dir = os.path.dirname(os.path.dirname(os.path.dirname(abs_path)))
-                    prev = npzfix_overrides.get(parent_rep_dir)
+                val_tag, rep_dir, train_path = tagged_val_run(root)
+
+                if val_tag in FOLDED_VAL_TAGS:
+                    # Corrected-validation re-runs (npzfix) REPLACE the validation of their own rep
+                    # instead of being listed apart: remember the latest one so its metrics can be
+                    # overlaid onto the parent below (training data stays the original).
+                    prev = npzfix_overrides.get(rep_dir)
                     if prev is None or abs_path > prev:  # timestamped run-dir names sort chronologically
-                        npzfix_overrides[parent_rep_dir] = abs_path
+                        npzfix_overrides[rep_dir] = abs_path
                     continue
+
+                if val_tag:
+                    # Key a tagged re-validation under the virtual model '<model>@<tag>', keeping the
+                    # rep names of the training group it comes from. That way the group machinery
+                    # (which groups keys by '<group_path>/<model>') treats the N re-validated reps as
+                    # one more variance set --mean/percentiles included-- while its keys can never
+                    # collide with, nor leak into, those of the training group itself.
+                    model_dir = os.path.dirname(rep_dir)
+                    group_path = os.path.relpath(model_dir, search_path).strip('/').split("/")[:-1]
+                    name = os.path.basename(rep_dir)
+                    title = name
+                    model = f"{os.path.basename(model_dir)}{VAL_TAG_SEP}{val_tag}"
+                else:
+                    group_path = root.replace(search_path,'').strip('/').split("/")[:-2]
+                    name = abs_path.split("/")[-2]
+                    title = abs_path.split("/")[-2]
+                    model = abs_path.split("/")[-3]
 
                 for clear_pattern in test_key_clean:
                     # model = model.replace(clear_tag, "")
                     model = re.sub(clear_pattern, "", model)
                     title = re.sub(clear_pattern, "", title)
                 key = f"{'/'.join(group_path)}/{model}/{name}".replace('//','/')
-                dataset, method, _ = parse_dataset_name(title)
-                # ax_label = f"{dataset.title()} {method.upper()}".strip() + f" ({model.replace('_sameseed','')})"
                 ## Plot by dataset, so its not needed in label
-                ax_label = f"{method.upper()}".strip() + f" ({model.replace('_sameseed','')})"
-                dataset_info[key] = {'name': name, 'path': abs_path, 'model': model, 'key': key, 'title': f"{title}", 'label': f'{ax_label}', 'group_path': group_path, '_rep_dir': os.path.dirname(abs_path)}
+                ax_label = build_ax_label(title, model)
+                dataset_info[key] = {'name': name, 'path': abs_path, 'model': model, 'key': key,
+                                     'title': f"{title}", 'label': f'{ax_label}', 'group_path': group_path,
+                                     'val_tag': val_tag, 'train_path': train_path,
+                                     # only plain runs can receive an npzfix overlay; a tagged run
+                                     # already IS the validation to be shown
+                                     '_rep_dir': None if val_tag else os.path.dirname(abs_path)}
 
     # Fold npzfix corrected-validation re-runs into their parent training rep: the rep keeps its
     # training data (results.csv, train_data, args) and only its validation metrics are overlaid
@@ -341,9 +538,11 @@ def find_cache_file(search_path = cache_path, file_name = cache_extension):
                     model = re.sub(clear_pattern, "", model)
                     title = re.sub(clear_pattern, "", title)
                 key = '/'.join([*group_path, model, name])
-                dataset, method, _ = parse_dataset_name(title)
-                ax_label = f"{method.upper()}".strip() + f" ({model.replace('_sameseed','')})"
-                dataset_info[key] = {'name': name, 'path': abs_path, 'model': model, 'key': key, 'title': f"{title}", 'label': f'{ax_label}', 'group_path': group_path}
+                ax_label = build_ax_label(title, model)
+                # The cache holds the already merged data, but the validation tag is still needed to
+                # filter the entries in the GUI: it travels encoded in the model segment of the key.
+                _, val_tag = split_val_tag(model)
+                dataset_info[key] = {'name': name, 'path': abs_path, 'model': model, 'key': key, 'title': f"{title}", 'label': f'{ax_label}', 'group_path': group_path, 'val_tag': val_tag}
 
     myKeys = list(dataset_info.keys())
     myKeys.sort()
@@ -656,6 +855,14 @@ class DataSetHandler:
 
     def keys(self):
         return self.dataset_info.keys()
+
+    def getValTags(self):
+        """Validation tags discovered on disk (cross_llvip, mono_lwir, dist75...), sorted.
+
+        Empty when the only runs found are plain trainings. Used by the GUI to offer one view per
+        tag instead of hardcoding the list of campaigns.
+        """
+        return sorted({info.get('val_tag') for info in self.dataset_info.values() if info.get('val_tag')})
     
     def markAsIncomplete(self, key):
         """Mark dataset as incomplete (has issues)."""

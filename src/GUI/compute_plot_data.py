@@ -72,6 +72,55 @@ def compute_lamr(miss_rate, fppi, num_of_samples=9):
     return lamr
 
 
+def mr_fppi_from_store(store, max_f1_index=None, n_points=1000):
+    """ MR-FPPI data rebuilt from the per-detection arrays stored in results.yaml ('data_store' of a class).
+
+    The curves stored by the ultralytics fork (fppi_plot, mrfppi_plot, fppi, lamr) come from np.interp over
+    confidences sorted in decreasing order, which np.interp does not support, so they are not usable (LAMR
+    saturates at 1.0). Each results.yaml also keeps, per class, the confidence and IoU-0.5 TP flag of every
+    prediction, the number of labels and the number of images, which is all the MR-FPPI curve needs.
+
+    Returns, on the same grids as the fork (px = linspace(0, 1, n_points)):
+        fppi_plot:   FPPI of the detections with confidence >= px
+        mrfppi_plot: lowest MR reachable with FPPI <= px
+        fppi:        FPPI at the max-F1 confidence (if max_f1_index is given)
+        lamr:        log-average MR over nine FPPI references in [1e-2, 1e0] (Dollar et al., 2012), taking at
+                     each reference the last point of the curve with FPPI <= reference (MR = 1 if none)
+        r_check:     recall at the max-F1 confidence, to compare with the stored 'r'
+    """
+    conf = np.asarray(store['conf'], dtype=float)
+    tp = np.asarray(store['tp'], dtype=float)
+    px = np.linspace(0, 1, n_points)
+    if conf.size == 0:                                   # no detections at all: MR = 1 everywhere
+        out = {'fppi_plot': np.zeros(n_points), 'mrfppi_plot': np.ones(n_points), 'lamr': 1.0}
+        if max_f1_index is not None:
+            out.update({'fppi': 0.0, 'r_check': 0.0})
+        return out
+    order = np.argsort(-conf, kind='stable')
+    conf, tp = conf[order], tp[order]
+    n_labels, n_images = float(store['number_labels']), float(store['n_images'])
+    tpc, fpc = np.cumsum(tp), np.cumsum(1.0 - tp)
+    mr, fppi = 1.0 - tpc / n_labels, fpc / n_images
+
+    def at_conf(curve, c, empty):
+        k = np.searchsorted(-conf, -c, side='right')     # number of detections with confidence >= c
+        return np.where(k > 0, curve[np.maximum(k - 1, 0)], empty)
+
+    def mr_at_fppi(x):
+        k = np.searchsorted(fppi, x, side='right')       # fppi is non-decreasing
+        return np.where(k > 0, mr[np.maximum(k - 1, 0)], 1.0)
+
+    refs = np.logspace(-2.0, 0.0, 9)
+    out = {'fppi_plot': at_conf(fppi, px, 0.0),
+           'mrfppi_plot': mr_at_fppi(px),
+           'lamr': float(np.exp(np.mean(np.log(np.maximum(1e-10, mr_at_fppi(refs))))))}
+    if max_f1_index is not None:
+        c = px[int(max_f1_index)]
+        out['fppi'] = float(at_conf(fppi, c, 0.0))
+        out['r_check'] = float(at_conf(tpc / n_labels, c, 0.0))
+    return out
+
+
 def getBestTag(data):
     ## FILTER UNUSED DATA TO AVOID MEMORY CONSUMPTION
     last_fit_tag = 'pr_data_' + str(data['pr_epoch'] - 1)
@@ -90,29 +139,39 @@ def getBestTag(data):
 """
 def compute_plot_data(data, dataset):
     data_filtered = {}
+    # A tagged re-validation (cross_*, mono_*, dist*...) normally inherits the training metadata of
+    # the rep it re-evaluates (see getResultsYamlData); it can only lack it when that rep has no
+    # results file at all. For a plain training run a missing field means an INCOMPLETE/crashed run,
+    # and the KeyError below must keep dropping it from the GUI (that is how such reps self-exclude).
+    val_only = bool(dataset.get('val_tag'))
     try:
         last_fit_tag, last_val_tag = getBestTag(data)
         
-        # Only compute MR/FPPI/LAMR data if enabled in config
-        if should_cache_data('mr_plot'):
-            mr_plot = []
-            for r_plot in data[last_fit_tag]['r_plot']:
-                mr_plot.append((1-np.array(r_plot)).tolist())
-            data[last_fit_tag]['mr_plot'] = mr_plot
-            data[last_fit_tag]['mr'] = [(1-data[last_fit_tag]['r'][0])]
-
-        if should_cache_data('fppi_plot'):
-            if not 'fppi' in data[last_fit_tag]:
-                max_f1_index = data[last_fit_tag]['max_f1_index']
-                fppi_data = data[last_fit_tag]['fppi_plot'][0]
-                fppi_f1max = fppi_data[max_f1_index]
-                data[last_fit_tag]['fppi'] = [fppi_f1max]
-
-        if should_cache_data('lamr') and should_cache_data('mr_plot') and should_cache_data('fppi_plot'):
-            lamr = compute_lamr(np.array(data[last_fit_tag]['mr_plot']).flatten(),
-                                np.array(data[last_fit_tag]['fppi_plot']).flatten())
-            lamr = lamr.tolist()
-            data[last_fit_tag]['lamr'] = [lamr]
+        # MR, FPPI and LAMR: the fork stores them from np.interp over decreasing confidences, which is not usable.
+        # When the data to rebuild them is in the file they are always replaced (no extra data is cached: these
+        # fields are cached anyway); otherwise the previous behaviour applies, gated by the GUI configuration.
+        node = data[last_fit_tag]
+        store = node.get('data_store')
+        if 'r_plot' in node and 'r' in node:
+            node['mr_plot'] = [(1-np.array(r_plot)).tolist() for r_plot in node['r_plot']]
+            node['mr'] = [(1-node['r'][0])]
+        if store and 'max_f1_index' in node:
+            max_f1_index = node['max_f1_index']
+            per_class = [mr_fppi_from_store(s, max_f1_index) for s in store.values()]
+            node['fppi_plot'] = [c['fppi_plot'].tolist() for c in per_class]
+            node['mrfppi_plot'] = [c['mrfppi_plot'].tolist() for c in per_class]
+            node['fppi'] = [per_class[0]['fppi']]
+            node['lamr'] = [per_class[0]['lamr']]
+            r_stored = float(np.ravel(node['r'])[0])
+            if abs(per_class[0]['r_check'] - r_stored) > 0.01:
+                log(f"[{inspect.currentframe().f_code.co_name}] data_store does not reproduce the stored recall "
+                    f"({per_class[0]['r_check']:.4f} vs {r_stored:.4f}) in {dataset['key']}", bcolors.WARNING)
+        elif 'fppi_plot' in node:
+            if should_cache_data('fppi_plot') and 'fppi' not in node:
+                node['fppi'] = [node['fppi_plot'][0][node['max_f1_index']]]
+            if should_cache_data('lamr') and should_cache_data('mr_plot') and should_cache_data('fppi_plot'):
+                node['lamr'] = [compute_lamr(np.array(node['mr_plot']).flatten(),
+                                             np.array(node['fppi_plot']).flatten()).tolist()]
 
         # Filter data for caching
         exclude_from_validation = ['confusion_matrix'] if not should_cache_data('confusion_matrix') else []
@@ -120,10 +179,18 @@ def compute_plot_data(data, dataset):
         pr_data_filtered = {k: v for k, v in data[last_fit_tag].items() if k not in ['data_store']}
         data_filtered = {'validation_best': validation_data_filtered, 
                          'pr_data_best': pr_data_filtered,
-                         'train_data': data['train_data'],'n_images': data['n_images'], 'pretrained': data['pretrained'],
-                         'n_classes': data['dataset_info']['nc'], 'dataset_tag': data['dataset_tag'],
-                         'device_type': data['system_data']['device_type']
+                         'n_images': data['n_images'], 'dataset_tag': data['dataset_tag']
                         }
+        if val_only:
+            data_filtered['val_tag'] = dataset['val_tag']
+        if not val_only or 'train_data' in data:
+            data_filtered['train_data'] = data['train_data']
+        if not val_only or 'pretrained' in data:
+            data_filtered['pretrained'] = data['pretrained']
+        if not val_only or 'dataset_info' in data:
+            data_filtered['n_classes'] = data['dataset_info']['nc']
+        if not val_only or 'system_data' in data:
+            data_filtered['device_type'] = data['system_data']['device_type']
     except KeyError as e:
         log(f"[{inspect.currentframe().f_code.co_name}] Missing key in results data dict({dataset['key']}): {e}", bcolors.ERROR)
         return {}

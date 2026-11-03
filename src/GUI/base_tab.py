@@ -213,6 +213,14 @@ class BaseClassPlotter(QWidget):
     def _apply_preset_state(self, preset):
         from GUI.preset_manager import plots_for_tab
 
+        # A preset may select tagged re-validations (keys '<model>@<tag>/<rep>') that the default
+        # 'training' view hides; switch the view first or the selection would apply to nothing.
+        if hasattr(self, 'val_tag_selector'):
+            selection = preset.get('selection', {}) or {}
+            keys = [k for k in list(selection.get('datasets') or []) + list(selection.get('variance_groups') or [])
+                    if isinstance(k, str)]
+            self.val_tag_selector.ensureKeysVisible(keys)
+
         # Tab-specific: mode + class + selection
         self._apply_tab_state(preset)
 

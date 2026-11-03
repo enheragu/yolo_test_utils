@@ -25,7 +25,7 @@ from utils import parseYaml
 from utils import log, bcolors
 from GUI.gui_config import get_plot_labels, get_train_compare_tab_keys
 from GUI.base_tab import BaseClassPlotter
-from GUI.Widgets import DatasetCheckBoxWidget, TrainCSVDataTable, DialogWithCheckbox, BestGroupCheckBoxWidget
+from GUI.Widgets import DatasetCheckBoxWidget, TrainCSVDataTable, DialogWithCheckbox, BestGroupCheckBoxWidget, ValTagSelector
 
 # Tab keys loaded from centralized config (config/features.py)
 tab_keys = get_train_compare_tab_keys()
@@ -119,15 +119,20 @@ class TrainComparePlotter(BaseClassPlotter):
         self.save_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.save_button.clicked.connect(self.save_plot)
 
+        ## VALIDATION view selector (training runs vs their tagged re-validations)
+        self.val_tag_selector = ValTagSelector(dataset_handler,
+                                               [self.dataset_checkboxes, self.dataset_variance_checkboxes])
+
         self.buttons_layout.addWidget(self.select_all_day_button, 0, 0, 1, 1)
         self.buttons_layout.addWidget(self.select_all_night_button, 0, 1, 1, 1)
         self.buttons_layout.addWidget(self.select_all_all_button, 1, 0, 1, 1)
         self.buttons_layout.addWidget(self.select_all_button, 1, 1, 1, 1)
         self.buttons_layout.addWidget(self.deselect_all_button, 0, 2, 2, 1)
-        self.buttons_layout.addLayout(combobox_layout, 2, 0, 1, 3)
-        self.buttons_layout.addLayout(percentile_layout, 3, 0, 1, 3)
-        self.buttons_layout.addWidget(self.plot_button, 4, 0, 1, 3)
-        self.buttons_layout.addWidget(self.save_button, 5, 0, 1, 3)
+        self.buttons_layout.addWidget(self.val_tag_selector, 2, 0, 1, 3)
+        self.buttons_layout.addLayout(combobox_layout, 3, 0, 1, 3)
+        self.buttons_layout.addLayout(percentile_layout, 4, 0, 1, 3)
+        self.buttons_layout.addWidget(self.plot_button, 5, 0, 1, 3)
+        self.buttons_layout.addWidget(self.save_button, 6, 0, 1, 3)
         # self.buttons_layout.addWidget(self.select_extra_button, 4, 0, 1, 3)
                
         # Tab for CSV data — dataset_checkboxes_extra excluded since it's lazy (only used via extra dialog)
@@ -146,6 +151,11 @@ class TrainComparePlotter(BaseClassPlotter):
                 self.options_widget, self.dataset_handler, exclude=None,
                 include="variance_", title_filter=["train_based_"], max_rows=8)
             self._dataset_checkboxes_extra.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            # Built after the selector, so it starts on the validation view currently selected and
+            # follows it from now on.
+            self._dataset_checkboxes_extra.setValTags(self.val_tag_selector.currentTags())
+            self._dataset_checkboxes_extra.update_checkboxes()
+            self.val_tag_selector.checkbox_widgets.append(self._dataset_checkboxes_extra)
             log(f"[{self.__class__.__name__}] Extra checkbox widget created lazily in {_time.time() - t0:.2f}s.")
         return self._dataset_checkboxes_extra
 
@@ -500,6 +510,13 @@ class TrainComparePlotter(BaseClassPlotter):
                                     label = f"{label} (N={n})"
                             ax_label = label
                             sns.lineplot(x=px, y=y, linewidth=2, label=ax_label, ax = ax)
+                            # Per-curve style from the preset (export.plot_styles), keyed by legend label
+                            _style = (getattr(self, 'export_plot_styles', None) or {}).get(ax_label)
+                            if _style and ax.lines:
+                                _line = ax.lines[-1]
+                                if 'color' in _style: _line.set_color(_style['color'])
+                                if 'linestyle' in _style: _line.set_linestyle(_style['linestyle'])
+                                if 'linewidth' in _style: _line.set_linewidth(_style['linewidth'])
 
                             
 
@@ -514,7 +531,8 @@ class TrainComparePlotter(BaseClassPlotter):
                 # Configurar leyenda
                 # self.ax.legend(bbox_to_anchor=(1.04, 1), loc='upper left')
                 ax.legend()
-                ax.set_title(f'{ylabel}-{xlabel} Curve')
+                if getattr(self, 'export_plot_title', True):
+                    ax.set_title(f'{ylabel}-{xlabel} Curve')
 
                 background_eq_tag = canvas_key.replace(" Curve", "")
                 if self.plot_background_img and background_eq_tag in equations:

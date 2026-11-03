@@ -24,6 +24,7 @@ from GUI.base_tab import BaseClassPlotter
 from GUI.dataset_manager import DataSetHandler
 from GUI.Widgets.check_box_widget import GroupCheckBoxWidget
 from GUI.Widgets.csv_table_widget import TrainCSVDataTable
+from GUI.Widgets.val_tag_selector import ValTagSelector
 
 tab_keys = []
 
@@ -52,8 +53,12 @@ class CSVTablePlotter(BaseClassPlotter):
         self.save_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.save_button.clicked.connect(self.save_plot)
 
+        ## VALIDATION view selector (training runs vs their tagged re-validations)
+        self.val_tag_selector = ValTagSelector(dataset_handler, [self.dataset_variance_checkboxes])
+
         self.buttons_layout.addWidget(self.select_all_button)
         self.buttons_layout.addWidget(self.deselect_all_button)
+        self.buttons_layout.addWidget(self.val_tag_selector)
         self.buttons_layout.addWidget(self.plot_button)
         self.buttons_layout.addWidget(self.save_button)
 

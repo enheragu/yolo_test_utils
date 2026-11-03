@@ -5,3 +5,4 @@ from .csv_table_widget import TrainCSVDataTable, ColumnSelectorDialog
 from .figure_tab_widget import PlotTabWidget
 from .numeric_slider_input_widget import NumericSliderInputWidget
 from .dialog_widget import DialogWithCheckbox
+from .val_tag_selector import ValTagSelector

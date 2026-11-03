@@ -15,13 +15,29 @@ max_rows_checkboxes = 4
 
 # Remove machine tag
 title_filter_global = []
-class DatasetCheckBoxWidget(QScrollArea):
+class ValTagFilterMixin:
+    """Filters the entries of a checkbox widget by validation tag.
+
+    Each entry is either a plain training run (val_tag None, the in-domain validation stored with
+    the training) or a tagged re-validation of one of those trainings --cross_llvip, mono_lwir,
+    dist75...-- (see dataset_manager). Only the tags in `val_tags` are listed, so by default a
+    widget shows exactly what it showed before tagged runs existed.
+    """
+    def setValTags(self, val_tags):
+        self.val_tags = set(val_tags)
+
+    def _skip_val_tag(self, dataset_info):
+        return dataset_info.get('val_tag') not in self.val_tags
+
+
+class DatasetCheckBoxWidget(QScrollArea, ValTagFilterMixin):
     """
         :param: include  Str pattern of tests that will be included in the checbox widget
                 as 'train_' or 'variance_'
         :param: title_filter: list of substrings to filter from Group title
+        :param: val_tags: validation tags to list; (None,) = only plain trainings (see ValTagFilterMixin)
     """
-    def __init__(self, widget, dataset_handler, include = None, exclude = "variance_", max_rows = max_rows_checkboxes, title_filter = []):
+    def __init__(self, widget, dataset_handler, include = None, exclude = "variance_", max_rows = max_rows_checkboxes, title_filter = [], val_tags = (None,)):
         global title_filter_global
         super().__init__(widget)
 
@@ -30,6 +46,7 @@ class DatasetCheckBoxWidget(QScrollArea):
         self.exclude = exclude
         self.title_filter = title_filter + title_filter_global
         self.max_rows = max_rows
+        self.val_tags = set(val_tags)
 
         self.setWidgetResizable(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)  # Hacerlo redimensionable solo horizontalmente
@@ -62,7 +79,8 @@ class DatasetCheckBoxWidget(QScrollArea):
         for key, dataset_info in list(self.dataset_handler.getInfo().items()):
             group_name = dataset_info['model']
             if (self.include and self.include not in group_name) or \
-               (self.exclude and self.exclude in group_name): 
+               (self.exclude and self.exclude in group_name) or \
+               self._skip_val_tag(dataset_info):
                 continue
 
             test_name = dataset_info['title']
@@ -128,12 +146,13 @@ class DatasetCheckBoxWidget(QScrollArea):
             log(f"[{self.__class__.__name__}] setCheckedKeys: {len(missing)} key(s) not found in widget: {sorted(missing)}", bcolors.WARNING)
 
 
-class GroupCheckBoxWidget(QScrollArea):
+class GroupCheckBoxWidget(QScrollArea, ValTagFilterMixin):
     """
         :param: include  Str pattern of tests that will be included in the checbox widget
                 as 'train_' or 'variance_'
+        :param: val_tags: validation tags to list; (None,) = only plain trainings (see ValTagFilterMixin)
     """
-    def __init__(self, widget, dataset_handler, include = None, exclude = None, title = "", max_rows = max_rows_checkboxes, title_filter = []):
+    def __init__(self, widget, dataset_handler, include = None, exclude = None, title = "", max_rows = max_rows_checkboxes, title_filter = [], val_tags = (None,)):
         global title_filter_global
         super().__init__(widget)
 
@@ -143,6 +162,7 @@ class GroupCheckBoxWidget(QScrollArea):
         self.exclude = exclude
         self.title_filter = title_filter + title_filter_global
         self.max_rows = max_rows
+        self.val_tags = set(val_tags)
 
         self.setWidgetResizable(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)  # Hacerlo redimensionable solo horizontalmente
@@ -184,7 +204,8 @@ class GroupCheckBoxWidget(QScrollArea):
             group_name = '/'.join(dataset_info['group_path'])
             check_exclusions = f"{group_name}/{dataset_info['model']}"
             if ((self.include and self.include not in check_exclusions) or
-                (self.exclude and self.exclude in check_exclusions)):
+                (self.exclude and self.exclude in check_exclusions) or
+                self._skip_val_tag(dataset_info)):
                 # print(f"Skipping {group_name = } as it does not match include ({self.include}) or exclude ({self.exclude}) tags")
                 continue
             visible_groups.add(group_name)
@@ -217,6 +238,8 @@ class GroupCheckBoxWidget(QScrollArea):
         for key, dataset_info in list(self.dataset_handler.getInfo().items()):
             group_name = '/'.join(dataset_info['group_path'])
             item_name = f"{group_name}/{dataset_info['model']}"
+            if self._skip_val_tag(dataset_info):
+                continue
             if group_name not in visible_groups:
                 # print(f"Skipping {group_name = } as its not in visible groups set ({visible_groups})")
                 continue

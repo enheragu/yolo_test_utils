@@ -111,6 +111,20 @@ def render(preset_path, output_override=None, load_from_cache=False, force_updat
     tab_cls = TAB_CLASSES[tab_id]
     tab = tab_cls(handler)
     tab._apply_preset_state(preset)
+    # Optional export cosmetics (2026-10-28): export.plot_title (bool, default True) and
+    # export.plot_styles ({legend label: {color, linestyle, linewidth}}). Only the headless
+    # render reads them; the interactive GUI is unaffected.
+    _export_opts = preset.get('export') or {}
+    tab.export_plot_title = _export_opts.get('plot_title', True)
+    tab.export_plot_styles = _export_opts.get('plot_styles') or {}
+    # Optional export size and font sizes (2026-10-30): export.figsize = [w, h] in inches (default 8 x 8)
+    # and export.fontsizes = {label, tick, legend, title} in points; draw at the printed size of the paper.
+    tab.export_figsize = _export_opts.get('figsize')
+    tab.export_fontsizes = _export_opts.get('fontsizes') or {}
+    if hasattr(tab, 'figure_tab_widget'):   # saveFigures belongs to the figure widget of the tab
+        tab.figure_tab_widget.export_figsize = tab.export_figsize
+        tab.figure_tab_widget.export_fontsizes = tab.export_fontsizes
+        tab.figure_tab_widget.export_legend_loc = _export_opts.get('legend_loc')
 
     iterations = _resolve_modes(preset)
     log(f"[render] Rendering {len(iterations)} variant(s): {[m for m, _ in iterations]}")

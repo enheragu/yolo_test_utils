@@ -297,7 +297,26 @@ class PlotTabWidget(QTabWidget):
             self.apply_label_mappings(lang)
 
             for key in keys_to_export:
-                self.figure[key].set_size_inches(8, 8)
+                # Export size and font sizes from the preset (headless render), default 8 x 8 in and GUI fonts
+                _size = getattr(self, 'export_figsize', None) or (8, 8)
+                self.figure[key].set_size_inches(*_size)
+                _fs = getattr(self, 'export_fontsizes', None) or {}
+                if _fs:
+                    for _ax in self.figure[key].ax:
+                        if 'label' in _fs:
+                            _ax.xaxis.label.set_size(_fs['label'])
+                            _ax.yaxis.label.set_size(_fs['label'])
+                        if 'tick' in _fs:
+                            _ax.tick_params(labelsize=_fs['tick'])
+                        if 'title' in _fs:
+                            _ax.title.set_size(_fs['title'])
+                        _leg = _ax.get_legend()
+                        if _leg is not None and 'legend' in _fs:
+                            # rebuild the legend so that its spacing follows the new font size
+                            _h = getattr(_leg, 'legend_handles', None) or _leg.legendHandles
+                            _l = [_t.get_text() for _t in _leg.get_texts()]
+                            _loc = getattr(self, 'export_legend_loc', None) or getattr(_leg, '_loc', 'best')
+                            _ax.legend(_h, _l, fontsize=_fs['legend'], loc=_loc)
                 self.figure[key].tight_layout()
 
                 for fmt in formats:

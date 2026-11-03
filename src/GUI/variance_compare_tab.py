@@ -21,7 +21,7 @@ import mplcursors
 from utils import log, bcolors
 from GUI.gui_config import get_plot_labels, get_variance_compare_tab_keys
 from GUI.base_tab import BaseClassPlotter
-from GUI.Widgets import DatasetCheckBoxWidget, GroupCheckBoxWidget, TrainCSVDataTable
+from GUI.Widgets import DatasetCheckBoxWidget, GroupCheckBoxWidget, TrainCSVDataTable, ValTagSelector
 
 # Tab keys loaded from centralized config (config/features.py)
 tab_keys = get_variance_compare_tab_keys()
@@ -80,8 +80,13 @@ class VarianceComparePlotter(BaseClassPlotter):
         self.save_button.clicked.connect(self.save_plot)
 
 
+        ## VALIDATION view selector (training runs vs their tagged re-validations)
+        self.val_tag_selector = ValTagSelector(dataset_handler,
+                                               [self.dataset_train_checkboxes, self.dataset_variance_checkboxes])
+
         self.buttons_layout.addWidget(self.select_all_button)
         self.buttons_layout.addWidget(self.deselect_all_button)
+        self.buttons_layout.addWidget(self.val_tag_selector)
         self.buttons_layout.addLayout(combobox_layout)
         self.buttons_layout.addWidget(self.plot_button)
         self.buttons_layout.addWidget(self.save_button)
