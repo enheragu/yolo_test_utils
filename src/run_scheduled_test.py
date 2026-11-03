@@ -41,7 +41,12 @@ def discover_models(group, tag):
     {abs best.pt path: path_base '<group_rel>/<rep_name>/<tag>'}. Because this runs when the queue entry
     EXECUTES (not when it was enqueued), models trained by earlier queue entries are included.
     Eligible = weights/best.pt + (results.yaml|results_reconstructed.yaml) + no EEHA_GUI_IGNORE."""
-    detect = os.path.join(kaist_path, 'runs', 'detect')
+    # Models save under ultralytics' SETTINGS['runs_dir'] (machine-specific: kaist-cvpr15/runs on the
+    # 4090, yolo_test_utils/runs on the 5080s). Hardcoding kaist_path/runs looked in an EMPTY dir on
+    # the 5080s -> discover found no models -> every `--iterations all` val (cross_llvip, mono) no-op'd
+    # there (recorded finished_ok, produced 0 results). Same fix already applied to _count_completed_iterations.
+    from ultralytics.yolo.utils import SETTINGS
+    detect = os.path.join(SETTINGS['runs_dir'], 'detect')
     group = group.rstrip('/')
     gdir = group if os.path.isabs(group) else os.path.join(detect, group)
     group_rel = os.path.relpath(gdir, detect)
@@ -79,6 +84,10 @@ def _count_completed_iterations(resume_rel_path):
     parent = os.path.dirname(os.path.join(real_detect_base, resume_rel_path))
     count = 0
     for sub in glob.glob(os.path.join(parent, '*', '')):
+        # A rep marked EEHA_GUI_IGNORE is an erroneous run (e.g. 2N cache-npy duplication) that is being
+        # re-trained: it must not count toward the requested total, or a resumed re-train runs too few iterations.
+        if os.path.exists(os.path.join(sub, 'EEHA_GUI_IGNORE')):
+            continue
         results_yaml = os.path.join(sub, 'results.yaml')
         if not os.path.exists(results_yaml):
             continue
@@ -89,6 +98,59 @@ def _count_completed_iterations(resume_rel_path):
         except OSError:
             continue
     return count
+
+
+def _checkpoint_finished(last_pt):
+    """True if last_pt is an ALREADY-FINISHED ultralytics training (checkpoint epoch == -1), i.e.
+    resuming it would raise "training is finished, nothing to resume". Lets the resume path skip a
+    dead-end in-place resume (which was failing the whole item and abandoning its remaining reps)
+    and run the remaining reps fresh instead. Missing/unreadable checkpoint -> treated as not finished."""
+    try:
+        import torch
+        return torch.load(last_pt, map_location='cpu').get('epoch', 0) == -1
+    except Exception:
+        return False
+
+
+def purge_options_after_success(opts, option_list):
+    """--purge-option-after: libera disco borrando las carpetas de opción fusionadas de la
+    entrada que ACABA DE TERMINAR BIEN (campañas por tandas; regenerar es determinista).
+    Reglas: lwir/visible jamás (base + labels de todo lo demás); meta-opciones se expanden
+    (split_late_4ch -> 4ch,4ch_visible,4ch_lwir); un dir de opción que sea symlink
+    (equivalencia por fingerprint) se des-linka, nunca rmtree a través de él; al final se
+    limpian symlinks hermanos que hayan quedado colgando."""
+    from Dataset.constants import (kaist_yolo_dataset_path, llvip_yolo_dataset_path,
+                                   dataset_options, lwir_folder_name, visible_folder_name)
+    root = kaist_yolo_dataset_path if 'kaist' in opts.dformat else llvip_yolo_dataset_path
+    protected = {lwir_folder_name, visible_folder_name}
+
+    targets = []
+    for o in (option_list or []):
+        sub = dataset_options.get(o, {}).get('expands_to')
+        targets.extend(sub if sub else [o])
+    targets = [t for t in dict.fromkeys(targets) if t not in protected]
+    if not targets:
+        log("[purge] nada que purgar (solo opciones base/protegidas).")
+        return
+
+    removed = []
+    for split in sorted(os.scandir(root), key=lambda d: d.name):
+        if not split.is_dir():
+            continue
+        for t in targets:
+            p = os.path.join(split.path, t)
+            if os.path.islink(p):
+                os.remove(p); removed.append(p + ' (symlink)')
+            elif os.path.isdir(p):
+                shutil.rmtree(p); removed.append(p)
+        # symlinks de equivalencia que apuntaban a una opción recién purgada -> fuera
+        # (os.path.exists sigue el enlace: False sobre un symlink == colgando)
+        for d in os.scandir(split.path):
+            if os.path.islink(d.path) and not os.path.exists(d.path):
+                os.remove(d.path); removed.append(d.path + ' (symlink colgando)')
+    log(f"[purge] {len(removed)} carpetas de opción purgadas en {root}: "
+        + ", ".join(os.path.relpath(r, root) for r in removed[:12])
+        + (" ..." if len(removed) > 12 else ""))
 
 
 def wait_for_disk_space(path, poll_s=100):
@@ -201,6 +263,12 @@ if __name__ == '__main__':
             resume_path = None
         if next_test is None:
             next_test = test_queue.get_next_test()
+        else:
+            # check_resume_test() (unlike get_next_test) does NOT set executing_test -> a resumed
+            # item that fails/finishes would be skipped by finished_test(), leaving NO finished_failed
+            # (nor finished_ok) record even though its ntfy already fired. Track it so resumed items
+            # are recorded like any freshly-popped one.
+            test_queue.executing_test = next_test
     while next_test:
 
         logCoolMessage(f"START TEST EXECUTION")
@@ -254,6 +322,12 @@ if __name__ == '__main__':
             dataset_config_list = [] # Set to empty to avoid loop
 
         try:
+            # EEHA ntfy: for VAL-only items (val; --iterations all validates N models) do not notify per
+            # model -> it saturates ntfy.sh's daily quota. Accumulate and send a SINGLE notification when
+            # the item ends (N models in T). Training keeps the per-iteration notification (each rep is long).
+            _is_val_only = ('val' in opts.run_mode and 'train' not in opts.run_mode)
+            _item_start = datetime.now()
+            _val_count = 0
             for dataset, condition, option in dataset_config_list:
                 for _mi, yolo_model in enumerate(model_list):
                     base_yolo_model = yolo_model  # preserve original spec; the resume branch reassigns yolo_model to last.pt
@@ -262,11 +336,24 @@ if __name__ == '__main__':
                     # (resume_path is consumed at index 0); fresh runs keep the full requested count.
                     if resume_path is not None:
                         completed = _count_completed_iterations(resume_path)
-                        iterations_to_run = max(1, opts.iterations - completed)
-                        log(f"[resume] {completed} completed iteration(s) under "
-                            f"{os.path.dirname(resume_path)}; running {iterations_to_run} more "
-                            f"(1 resumed + {iterations_to_run - 1} new) to reach {opts.iterations}.",
-                            bcolors.WARNING)
+                        # If the checkpoint we were about to resume is itself an ALREADY-FINISHED
+                        # training (crash after the rep reached its last epoch but before the scheduler
+                        # advanced), ultralytics check_resume() raises "training is finished, nothing to
+                        # resume" -> the whole item was failing and its remaining reps got abandoned.
+                        # Detect it, count that rep as done, and run the remaining reps FRESH.
+                        _resume_ckpt = f'{yolo_output_path_2}/{resume_path}/weights/last.pt'
+                        if _checkpoint_finished(_resume_ckpt):
+                            iterations_to_run = max(0, opts.iterations - completed)
+                            log(f"[resume] {_resume_ckpt} is already a finished training; counting it "
+                                f"as done and running the remaining {iterations_to_run} iteration(s) fresh.",
+                                bcolors.WARNING)
+                            resume_path = None
+                        else:
+                            iterations_to_run = max(1, opts.iterations - completed)
+                            log(f"[resume] {completed} completed iteration(s) under "
+                                f"{os.path.dirname(resume_path)}; running {iterations_to_run} more "
+                                f"(1 resumed + {iterations_to_run - 1} new) to reach {opts.iterations}.",
+                                bcolors.WARNING)
                     else:
                         iterations_to_run = opts.iterations
                     for index in range(iterations_to_run):
@@ -327,20 +414,27 @@ if __name__ == '__main__':
                                 from YoloExecution.train_yolo import TestTrainYolo
                                 TestTrainYolo(dataset, yolo_model, path_name, opts, logger.log_file_name, option)
                         
-                        # If stop is requested, pending iterations are added to queue, then
-                        # queu handler will handle the stop not providing next test in queu e
+                        # EEHA fix 2026-10-14. If stop is requested: re-queue exactly the iterations still
+                        # missing for THIS item and park the whole pending queue in pending_stopped.yaml
+                        # (remainder first). pending.yaml ends empty, so the keep-running loop ends and the
+                        # watchdog does not relaunch (a new scheduler deletes STOP_REQUESTED at start, so the
+                        # stop file alone could not stop the machine). Resume: TestQueue.unpark_pending().
+                        # The previous code called next.next_test(...) -> AttributeError -> the item failed
+                        # and its remaining iterations were lost.
                         if os.path.exists(stop_env_var):
-                            missing_iterations = opts.iterations - index + 1
-
-                            try:
-                                index_iterations_option = next.next_test('--iterations')
-                                if index_iterations_option < len(next_test) - 1:
-                                    next_test[index_iterations_option + 1] = f"{index_iterations_option}"
-                            except ValueError:
-                                pass
-                            test_queue.add_new_test(next_test)
-                            log("Env {stop_env_var} detected. Stopping execution.", bcolors.WARNING)
-                            log_ntfy(title="Stop requested", msg=f"Stop requested for tests.", tags = "")
+                            remaining = iterations_to_run - (index + 1)
+                            requeue = None
+                            if remaining > 0:
+                                requeue = [str(x) for x in next_test]
+                                if '--iterations' in requeue and requeue.index('--iterations') < len(requeue) - 1:
+                                    requeue[requeue.index('--iterations') + 1] = str(remaining)
+                                else:
+                                    requeue += ['--iterations', str(remaining)]
+                            n_parked = test_queue.park_pending(first=requeue)
+                            log(f"Stop requested ({stop_env_var}): {remaining} iteration(s) of this item re-queued; "
+                                f"{n_parked} entry(ies) parked in {test_queue.pending_stopped_file}.", bcolors.WARNING)
+                            log_ntfy(title="Stop requested",
+                                     msg=f"Stop: {remaining} iteration(s) re-queued, {n_parked} entry(ies) parked.", tags = "")
                             break
 
                         iter_dur = str(datetime.now() - iter_start).split('.')[0]  # h:mm:ss (this single test)
@@ -362,13 +456,31 @@ if __name__ == '__main__':
                         # a mano, lo que lo duplicaba tras centralizarlo). No lo repitas en el cuerpo.
                         raw_msg = (f"{run_type} ({progress}) took {iter_dur} "
                                    f"— {opts.dformat}; {os.path.basename(dataset)}; {model_disp}{theq_msg}{rgbeq_msg}.")
-                        log_ntfy(raw_msg, success=True)
+                        if _is_val_only:
+                            _val_count += 1  # val: accumulate, single ntfy when the item ends (avoids saturating ntfy.sh)
+                        else:
+                            log_ntfy(raw_msg, success=True)  # train: per-iteration notification (each rep is long)
             monitor_threads_and_processes(terminate_process=True)
             logCoolMessage(f"CLEAN FINISH TEST EXECUTION")
             clearCFGFIles(dataset_config_list)
             test_queue.finished_test(True)
-            # raw_msg = f"Options executed (n iterations: {opts.iterations}) were: {dataset = }; {model_list = }; run mode = {opts.run_mode}"
-            # log_ntfy(raw_msg, success=True)
+            # Purge DESPUÉS de contabilizar el éxito y en try propio: un fallo aquí no debe
+            # convertir un run bueno en fallido (peor caso: no se libera el disco).
+            if getattr(opts, 'purge_option_after', False):
+                try:
+                    purge_options_after_success(opts, option_list)
+                except Exception as pe:
+                    log(f"[purge] fallo NO fatal purgando opciones: {pe}", bcolors.ERROR)
+            # EEHA ntfy: single aggregated notification per validation item (N models in T), instead of
+            # N notifications (one per model) that saturated ntfy.sh's daily quota.
+            if _is_val_only and _val_count > 0:
+                _item_dur = str(datetime.now() - _item_start).split('.')[0]
+                _tag = getattr(opts, 'result_tag', None)
+                _rt = f"{_tag}-val" if _tag else 'val'
+                _theq = "; with thermal_eq" if opts.thermal_eq != 'none' else ""
+                _rgbeq = "; with rgb_eq" if opts.rgb_eq != 'none' else ""
+                log_ntfy(f"{_rt}: {_val_count} model(s) validated in {_item_dur} "
+                         f"— {option} {condition}; {opts.dformat}{_theq}{_rgbeq}.", success=True)
 
         except Exception as e:
             log(f"Options failed (at index {index}) were:\n\t· {dataset = }\n\t· {model_list = };\n\t· run mode: {opts.run_mode}", bcolors.ERROR)

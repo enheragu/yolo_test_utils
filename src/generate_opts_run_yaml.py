@@ -92,6 +92,22 @@ def _is_ignored_relative_path(root_path, path_obj):
     return False
 
 
+def _has_ignored_ancestor(root_path, path_obj):
+    """True if the run dir or any parent up to root holds EEHA_GUI_IGNORE.
+
+    A training rep marked as erroneous also hides the tagged re-validations stored inside it
+    (<rep>/<tag>/<run>/), the same way the GUI prunes the whole subtree of an ignored folder.
+    """
+    root_path = Path(root_path)
+    current = Path(path_obj).parent
+    while True:
+        if (current / 'EEHA_GUI_IGNORE').exists():
+            return True
+        if current == root_path or current == current.parent:
+            return False
+        current = current.parent
+
+
 def _infer_condition_from_text(text, fallback=None):
     value = (text or "").lower()
     if "mixed" in value:
@@ -664,7 +680,7 @@ def gather_test_info(root):
     files = [
         p for p in root_path.rglob('run_opts.yaml')
         if not _is_ignored_relative_path(root_path, p)
-        and not (p.parent / 'EEHA_GUI_IGNORE').exists()  # don't count runs marked to ignore
+        and not _has_ignored_ancestor(root_path, p)  # don't count runs marked to ignore (an ignored rep also hides its tagged re-val runs)
     ]
 
     log(f"Found {len(files)} run_opts.yaml files to analyze.", bcolors.HEADER)

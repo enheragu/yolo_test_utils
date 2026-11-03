@@ -136,6 +136,30 @@ class TestQueue:
             data.append(new_data)
             self._save_file(file_name, data)
 
+    def park_pending(self, first=None):
+        """EEHA 2026-10-14: move every pending entry (preceded by `first`, if given) to the END of
+        pending_stopped.yaml and leave pending.yaml empty. Appends: never drops what was parked before.
+        Returns the number of entries parked by this call."""
+        with FileLock(f'{self.pending_file}.lock') as lock1, \
+            FileLock(f'{self.pending_stopped_file}.lock') as lock2:
+            pending = self._read_file(self.pending_file)
+            stopped = self._read_file(self.pending_stopped_file)
+            new = ([first] if first else []) + pending
+            self._save_file(self.pending_stopped_file, stopped + new)
+            self._save_file(self.pending_file, [])
+        return len(new)
+
+    def unpark_pending(self):
+        """EEHA 2026-10-14: move the parked entries back to the FRONT of pending.yaml (keeping their
+        order) and empty pending_stopped.yaml. Returns the number of entries restored."""
+        with FileLock(f'{self.pending_file}.lock') as lock1, \
+            FileLock(f'{self.pending_stopped_file}.lock') as lock2:
+            pending = self._read_file(self.pending_file)
+            stopped = self._read_file(self.pending_stopped_file)
+            self._save_file(self.pending_file, stopped + pending)
+            self._save_file(self.pending_stopped_file, [])
+        return len(stopped)
+
     def _handleStoppedTests(self):
         
         with FileLock(f'{self.pending_file}.lock') as lock1, \

@@ -35,14 +35,47 @@ function eeha_device1_scheduler() {
                                                eeha_run_scheduler $@;"
 }
 
+# Mirrors utils/id_tag.getGPUTestID(): the scheduler namespaces its executing / stop / log
+# files with _<TAG>[_GPU<N>].  A stop request written to any other name is silently ignored,
+# so every stop helper MUST compose the id the same way instead of hardcoding it.
+function eeha_scheduler_id_tag() {
+    local tag=""
+    if [[ -v EEHA_TRAIN_DEVICE_TAG ]]; then
+        tag+="_${EEHA_TRAIN_DEVICE_TAG}"
+    fi
+    if [[ -v EEHA_TRAIN_DEVICE ]]; then
+        tag+="_GPU${EEHA_TRAIN_DEVICE}"
+    fi
+    echo "$tag"
+}
+
+# Request a graceful stop of the scheduler matching THIS shell's id, and list the schedulers
+# that are actually running so a tag mismatch is visible instead of a silent no-op.
+function eeha_request_stop() {
+    local cache="$HOME/.cache/eeha_yolo_test"
+    local stop_file="$cache/STOP_REQUESTED$(eeha_scheduler_id_tag)"
+    touch "$stop_file"
+    echo "Stop requested: $stop_file"
+    local found=""
+    for f in "$cache"/executing*.yaml; do
+        [[ -e "$f" ]] || continue
+        local content
+        content="$(tr -d '[:space:]' < "$f")"
+        if [[ -n "$content" && "$content" != "{}" ]]; then
+            echo "  currently executing: $(basename "$f")"
+            found="yes"
+        fi
+    done
+    [[ -z "$found" ]] && echo "  (no scheduler is executing an item right now)"
+    echo "  clear it with: rm $stop_file"
+}
+
 function eeha_stop_device0_scheduler() {
-    touch $HOME/.cache/eeha_yolo_test/STOP_REQUESTED_GPU0
-    # Remove file :) -> rm $HOME/.cache/eeha_yolo_test/STOP_REQUESTED
+    (export EEHA_TRAIN_DEVICE=0; eeha_request_stop)
 }
 
 function eeha_stop_device1_scheduler() {
-    touch $HOME/.cache/eeha_yolo_test/STOP_REQUESTED_GPU1
-    # Remove file :) -> rm $HOME/.cache/eeha_yolo_test/STOP_REQUESTED
+    (export EEHA_TRAIN_DEVICE=1; eeha_request_stop)
 }
 
 
@@ -79,6 +112,24 @@ function eeha_keep_scheduler_running()
 }
 
 
+# Persistent scheduler in the background: the keep-running loop (relaunches until the queue
+# drains) inside a tmux session named with the SAME id the scheduler stamps on its executing /
+# stop / log files, so eeha_check_process and eeha_stop_scheduler line up with it.
+#   EEHA_TRAIN_DEVICE_TAG=4090 eeha_keep_scheduler_session   -> session scheduler_eeha_4090
+function eeha_keep_scheduler_session() {
+    local session="scheduler_eeha$(eeha_scheduler_id_tag)"
+    if tmux has-session -t "$session" 2>/dev/null; then
+        echo "Session $session already exists. Attach with: tmux attach -t $session"
+        return 0
+    fi
+    tmux new-session -d -s "$session" "export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;
+                                       export EEHA_TRAIN_DEVICE=$EEHA_TRAIN_DEVICE;
+                                       export EEHA_ACTIVE_TEST_TIMETABLE=$EEHA_ACTIVE_TEST_TIMETABLE;
+                                       source $EEHA_SCHEDULER_SCRIPTFILE_PATH;
+                                       eeha_keep_scheduler_running $@;"
+    echo "Started $session (attach: tmux attach -t $session)"
+}
+
 function eeha_run_scheduler() {
     echo "EEHA_ACTIVE_TEST_TIMETABLE: $EEHA_ACTIVE_TEST_TIMETABLE"
     echo "EEHA_TRAIN_DEVICE_TAG: $EEHA_TRAIN_DEVICE_TAG"
@@ -95,8 +146,7 @@ function eeha_schedule_new_test() {
 }
 
 function eeha_stop_scheduler() {
-    touch $HOME/.cache/eeha_yolo_test/STOP_REQUESTED
-    # Remove file :) -> rm $HOME/.cache/eeha_yolo_test/STOP_REQUESTED
+    eeha_request_stop
 }
 
 function eeha_kill_scheduler() {

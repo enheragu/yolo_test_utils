@@ -154,9 +154,15 @@ def log_ntfy(msg, success = True, title = None, tags = None):
         # en los fallos: el mensaje que llega al móvil no lo incluía).
         set_msg = f"[{getTimetagNow()}] {msg}"
 
-        requests.post(f"https://ntfy.sh/{topic}", data =str(set_msg).encode(encoding='utf-8'),
-                    headers={"Title": set_title, "Priority": priority, "Tags": set_tags
-                    })
+        # Best-effort: a notification must never fail a test. A transient DNS error here killed a
+        # geom_a75 item after its rep 1 finished OK (2026-10-04) and abandoned the other 4 reps.
+        try:
+            requests.post(f"https://ntfy.sh/{topic}", data =str(set_msg).encode(encoding='utf-8'),
+                        headers={"Title": set_title, "Priority": priority, "Tags": set_tags
+                        }, timeout=30)
+        except Exception as e:
+            log(f"[log_ntfy] Notification not sent ({type(e).__name__}: {e}). Title: {set_title}; msg: {msg}",
+                bcolors.WARNING)
 
 def logCoolMessage(msg, bcolors = bcolors.OKCYAN):
     min_len = len(msg) + 6

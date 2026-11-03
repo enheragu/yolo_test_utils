@@ -63,6 +63,13 @@ def configArgParser():
                         help="Test name. Implies changes in the path in which it will be stored. Left to 'None' for a default test name.")
     parser.add_argument('-rt','--result-tag', dest='result_tag', default=None, type=str,
                         help="Optional tag for re-validation / cross-eval outputs (e.g. 'npzfix', 'cross_llvip'). Labels ntfy logs and the output subfolder; leave None for a normal run.")
+    parser.add_argument('-vp', '--val-protocol', dest='val_protocol', default='default', type=str,
+                        choices=['default', 'train'],
+                        help="Val-only. 'default': standalone validation settings (DEFAULT_CFG: NMS IoU 0.7, square "
+                             "batches, FP32), the behaviour so far. 'train': the trainer's own validation, i.e. how "
+                             "validation_0 of a training run is produced (the run's args.yaml + batch x2, rectangular "
+                             "batches, FP16). Use 'train' to re-evaluate a trained run under its training protocol "
+                             "(EEHA 2026-10-23). In queue entries always give the value explicitly.")
     parser.add_argument('--ablate', dest='ablate', default=None, type=str,
                         choices=['thermal', 'visible'],
                         help="Val-only: ablate one input modality at validation time by replacing "
@@ -98,12 +105,42 @@ def configArgParser():
                     nargs='?', const=True, default=True,
                     help='Whether training process makes use of deterministic algorithms or not.')
 
-    parser.add_argument('--distortion_correct', dest='distortion_correct', type=str2bool,
+    def distortion_arg(v):
+        # bool (crop KAIST de siempre) O tag de nivel de inyección registrado en
+        # Dataset/LLVIP/llvip_distortion.LEVELS (p.ej. 'dist75' -> warp del térmico LLVIP).
+        # Conjunto CERRADO: un typo ('dist57') debe fallar aquí, nunca regenerar en
+        # silencio sin distorsionar (ver scripts/HANDOFF_llvip_distortion_campaign.md).
+        if isinstance(v, bool):
+            return v
+        s = str(v).lower()
+        if s in ('yes', 'true', 't', 'y', '1'):
+            return True
+        if s in ('no', 'false', 'f', 'n', '0'):
+            return False
+        from Dataset.LLVIP.llvip_distortion import LEVELS
+        if v in LEVELS:
+            return str(v)
+        raise ArgumentTypeError(f"Valor no reconocido: {v!r}. Usa true/false o un nivel de distorsión: {sorted(LEVELS)}")
+
+    parser.add_argument('--distortion_correct', '--distortion', dest='distortion_correct', type=distortion_arg,
                     nargs='?', const=True, default=True,
-                    help='Whether the dataset generation will update images with distortion correction or not.')
+                    help='true/false: corrección clásica en la generación (KAIST). O un tag de nivel '
+                         '(p.ej. dist75) para INYECTAR desalineamiento en LLVIP (solo -df llvip_*).')
     parser.add_argument('--relabeling', dest='relabeling', type=str2bool,
                     nargs='?', const=True, default=True,
                     help='Whether the training will take into account the relabeling performed to the original dataset, or just the original labels.')
+    # Forma corta ('-poa') OBLIGATORIA: getArgParseOptions (tabla de cola / GUI) solo registra
+    # opciones con par corta+larga; sin ella el flag se pega como contenido a la columna
+    # anterior en eeha_print_test_queue. Y en las entradas SIEMPRE con valor explícito
+    # ('--purge-option-after true'): add_new_test hace product(*values) y un flag sin valor
+    # (lista vacía) aniquila la entrada entera en el re-encolado por STOP_REQUESTED.
+    parser.add_argument('-poa', '--purge-option-after', dest='purge_option_after', type=str2bool,
+                    nargs='?', const=True, default=False,
+                    help='Tras terminar la entrada COMPLETA con éxito, borrar del dataset generado las '
+                         'carpetas de la(s) opción(es) fusionadas de esta entrada para liberar disco '
+                         '(campañas por tandas, p.ej. distorsión LLVIP). lwir/visible (la base con las '
+                         'labels) NUNCA se purgan. Si la entrada falla no se purga nada (el resume '
+                         'necesita el dataset intacto).')
     return parser
 
 def handleArguments(argument_list = sys.argv[1:]):
@@ -120,6 +157,11 @@ def handleArguments(argument_list = sys.argv[1:]):
     if not opts.dataset:
         if opts.dformat not in dataset_tags_default:
             raise KeyError(f"Dataset format provided ({opts.dformat}) is not part of the ones avalable: {dataset_tags_default}.")
+
+    # La inyección de desalineamiento (tag en --distortion_correct) solo está implementada
+    # para LLVIP. Con KAIST sería un no-op silencioso (su rama usa el bool) -> error claro.
+    if isinstance(opts.distortion_correct, str) and 'llvip' not in opts.dformat:
+        raise KeyError(f"Distortion level '{opts.distortion_correct}' solo es válido con formatos llvip_* (recibido -df {opts.dformat}).")
 
     opts.device = None
     if "EEHA_TRAIN_DEVICE" in os.environ:
