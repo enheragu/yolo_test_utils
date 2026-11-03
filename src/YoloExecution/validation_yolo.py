@@ -77,9 +77,12 @@ def TestValidateYolo(dataset, yolo_model, path_name, opts, log_file_path, option
     yaml_data = {'n_images': {}}
     for val_dataset in data['val']:
         data_path = f"{data['path']}/{val_dataset}/images"
-        images_png += len(glob.glob1(data_path,"*.png"))
-        images_npy += len(glob.glob1(data_path,"*.npy"))
-        images_npy += len(glob.glob1(data_path,"*.npz"))
+        # EEHA: count each image once by stem. cache='disk' leaves X.npy next to X.png (not an extra image) and
+        # LLVIP visible/lwir are .jpg, which the old png/npy/npz-only count reported as 0.
+        _files = [f for f in os.listdir(data_path) if os.path.splitext(f)[1].lower() in ('.png', '.jpg', '.jpeg', '.npy', '.npz')] if os.path.isdir(data_path) else []
+        _img_stems = {os.path.splitext(f)[0] for f in _files if not f.lower().endswith('.npy')}
+        images_png += len({os.path.splitext(f)[0] for f in _files if f.lower().endswith(('.png', '.jpg', '.jpeg'))})
+        images_npy += len({os.path.splitext(f)[0] for f in _files if f.lower().endswith('.npz') or (f.lower().endswith('.npy') and os.path.splitext(f)[0] not in _img_stems)})
     if images_png:
         log(f"[{yolo_model}] - Validation with {images_png} png images")
     if images_npy:
@@ -89,6 +92,9 @@ def TestValidateYolo(dataset, yolo_model, path_name, opts, log_file_path, option
     yaml_data['dataset_tag'] = opts.dformat
     yaml_data['thermal_equalization'] = opts.thermal_eq
     yaml_data['rgb_equalization'] = opts.rgb_eq
+    # bool = flujo clásico; tag str (p.ej. 'dist75') = desalineamiento inyectado en LLVIP
+    # (HANDOFF_llvip_distortion_campaign.md). El dataset se borra; el results.yaml queda.
+    yaml_data['distortion_correct'] = getattr(opts, 'distortion_correct', True)
 
     fusion_meta = get_fusion_method_metadata(option)
     yaml_data['fusion_metadata'] = {}
@@ -120,6 +126,28 @@ def TestValidateYolo(dataset, yolo_model, path_name, opts, log_file_path, option
         args['save_txt'] = False
 
     yaml_data['output_log_file'] = log_file_path
+
+    # EEHA (2026-10-23): optional training-protocol validation (--val-protocol train). Reproduces the validation
+    # the trainer runs, which writes validation_0 of every training run: the run's own args.yaml plus batch x2,
+    # rectangular batches and FP16. Verified to reproduce validation_0 exactly (07 audit, validation §9).
+    # Default ('default') leaves args untouched.
+    val_protocol = getattr(opts, 'val_protocol', 'default') or 'default'
+    yaml_data['val_protocol'] = val_protocol
+    if val_protocol == 'train':
+        train_args_path = os.path.join(os.path.dirname(os.path.dirname(str(yolo_model))), 'args.yaml')
+        train_args = parseYaml(train_args_path)
+        if not train_args or 'batch' not in train_args:
+            raise RuntimeError(f"[{yolo_model}] --val-protocol train needs the run's args.yaml: {train_args_path}")
+        for key in ('imgsz', 'conf', 'iou', 'max_det', 'single_cls', 'agnostic_nms', 'augment', 'workers', 'classes', 'dnn'):
+            if key in train_args:
+                args[key] = train_args[key]
+        args['batch'] = 2 * int(train_args['batch'])
+        args['rect'] = True
+        args['half'] = True
+        yaml_data['val_protocol_args'] = {k: args[k] for k in ('iou', 'batch', 'rect', 'half', 'imgsz', 'conf', 'max_det')
+                                          if k in args}
+        yaml_data['val_protocol_args']['train_args'] = train_args_path
+        log(f"[{yolo_model}] - Training-protocol validation: {yaml_data['val_protocol_args']}")
 
     args = get_cfg(cfg=DEFAULT_CFG, overrides=args)
     # opt = yolo_detc.parse_opt()

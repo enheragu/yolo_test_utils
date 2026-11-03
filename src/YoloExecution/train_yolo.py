@@ -68,9 +68,12 @@ def TestTrainYolo(dataset, yolo_model, path_name, opts, log_file_path, option):
         if data[model_option]:
             for dataset_list in data[model_option]:
                 data_path = f"{data['path']}/{dataset_list}/images"
-                images_png += len(glob.glob1(data_path,"*.png"))
-                images_npy += len(glob.glob1(data_path,"*.npy"))
-                images_npy += len(glob.glob1(data_path,"*.npz"))
+                # EEHA: count each image once by stem. cache='disk' leaves X.npy next to X.png (not an extra image) and
+                # LLVIP visible/lwir are .jpg, which the old png/npy/npz-only count reported as 0.
+                _files = [f for f in os.listdir(data_path) if os.path.splitext(f)[1].lower() in ('.png', '.jpg', '.jpeg', '.npy', '.npz')] if os.path.isdir(data_path) else []
+                _img_stems = {os.path.splitext(f)[0] for f in _files if not f.lower().endswith('.npy')}
+                images_png += len({os.path.splitext(f)[0] for f in _files if f.lower().endswith(('.png', '.jpg', '.jpeg'))})
+                images_npy += len({os.path.splitext(f)[0] for f in _files if f.lower().endswith('.npz') or (f.lower().endswith('.npy') and os.path.splitext(f)[0] not in _img_stems)})
             if images_png:
                 log(f"[{yolo_model}] - {model_option.title()} with {images_png} png images")
             if images_npy:
@@ -101,13 +104,19 @@ def TestTrainYolo(dataset, yolo_model, path_name, opts, log_file_path, option):
 
     args['device'] = opts.device
 
-    # Cache mode is deduced from the fusion option extension: .npz/.npy need disk, rest fit in ram
+    # Cache mode: .npz/.npy always need disk. For the rest (PNG fusions) 'ram' is faster BUT caches
+    # tens of GB of decoded images; on low-RAM machines (5080 = 31 GB) that does not fit alongside the
+    # training process -> OOM (kernel kills a worker, training hangs/dies). So pick by machine RAM:
+    # 'ram' only where there is plenty (4090 = 125 GB), else 'disk' (caches .npy on disk, low RAM;
+    # disk is large and the base.py read-retry covers transient reads). Threshold 64 GB splits them.
     ext = dataset_options.get(option, {}).get('extension', '')
     if ext in ['.npz', '.npy']:
         log(f"Option '{option}' uses extension '{ext}', cache set to 'disk'.")
         args['cache'] = 'disk'
     else:
-        args['cache'] = 'ram'
+        _ram_gb = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES') / (1024 ** 3)
+        args['cache'] = 'ram' if _ram_gb >= 64 else 'disk'
+        log(f"Option '{option}' (ext '{ext}'): {_ram_gb:.0f} GB RAM -> cache set to '{args['cache']}'.")
 
     args['pretrained'] = opts.pretrained
     args['resume'] = opts.resume
@@ -121,6 +130,9 @@ def TestTrainYolo(dataset, yolo_model, path_name, opts, log_file_path, option):
     yaml_data['dataset_tag'] = opts.dformat
     yaml_data['thermal_equalization'] = opts.thermal_eq
     yaml_data['rgb_equalization'] = opts.rgb_eq
+    # bool = flujo clásico; tag str (p.ej. 'dist75') = desalineamiento inyectado en LLVIP
+    # (HANDOFF_llvip_distortion_campaign.md). El dataset se borra; el results.yaml queda.
+    yaml_data['distortion_correct'] = getattr(opts, 'distortion_correct', True)
     yaml_data['resume'] = opts.resume
 
     fusion_meta = get_fusion_method_metadata(option)
