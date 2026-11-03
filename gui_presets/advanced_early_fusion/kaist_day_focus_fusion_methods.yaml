@@ -1,8 +1,13 @@
-# KAIST day — fusion method comparison (focus subset, no_equalization only)
-# Methods: curvelet (+ max), wavelet (+ max), ssim_v2, fa, pca, sobel_weighted, superpixel
-# Note: 'mode' as a list signals batch export of both best and p90 (Phase 3 CLI).
-# The GUI Load preset will pick the first mode (best). Change the combobox to p90
-# manually to test the percentile rendering, then Save Output again for the p90 set.
+# KAIST day — best configuration of each of the six leading methods (same rule as the night and
+# LLVIP presets). Selection recomputed 2026-10-30 from data_and_code/results/full_table_all_data.csv
+# (p90 mAP50, unrounded; style pass of paper 07):
+#   1. th_equalization/variance_kaist_sobel_weighted_day  p90=0.76685
+#   2. rgb_equalization/variance_kaist_superpixel_day     p90=0.72325
+#   3. no_equalization/variance_kaist_pca_day             p90=0.71675
+#   4. no_equalization/variance_kaist_wavelet_max_day     p90=0.71417
+#   5. no_equalization/variance_kaist_wavelet_day         p90=0.70885
+#   6. rgb_equalization/variance_kaist_ssim_v2_day        p90=0.70034 (FA no eq. 0.69965 is seventh)
+# Previous preset (nine methods without equalization): kaist_day_focus_fusion_methods.yaml.bak_pre_style_20261030
 
 version: 1
 tab: train_compare
@@ -11,78 +16,88 @@ show_trials: true
 class: all
 
 selection:
-  # 'datasets' = individual training runs (non-variance). Empty here — all data lives in variance groups.
   datasets: []
 
-  # 'variance_groups' = N-repetition variance groups (BestGroupCheckBoxWidget).
   variance_groups:
-    - no_equalization/variance_kaist_curvelet_day
-    - no_equalization/variance_kaist_curvelet_max_day
-    - no_equalization/variance_kaist_wavelet_day
-    - no_equalization/variance_kaist_wavelet_max_day
-    - no_equalization/variance_kaist_ssim_v2_day
-    - no_equalization/variance_kaist_fa_day
+    - th_equalization/variance_kaist_sobel_weighted_day
+    - rgb_equalization/variance_kaist_superpixel_day
     - no_equalization/variance_kaist_pca_day
-    - no_equalization/variance_kaist_sobel_weighted_day
-    - no_equalization/variance_kaist_superpixel_day
+    - no_equalization/variance_kaist_wavelet_max_day
+    - no_equalization/variance_kaist_wavelet_day
+    - rgb_equalization/variance_kaist_ssim_v2_day
 
 export:
-  # Tab-qualified plot names: <tab_id>/<plot_name>. Names without prefix
-  # are interpreted as belonging to the preset's top-level tab.
   plots:
     - train_compare/PR Curve     # precision-recall curve (p90 envelope when mode=p90)
     - variance_compare/PR Curve
-    
 
-  # CSV column subset. Omit/empty = all columns.
-  # The 'mean'/'std' rows for variance groups are always appended automatically.
   columns:
     - Label
-    - Group
+    - Group Key
     - P
     - R
     - mAP50
     - mAP50-95
-    - Best epoch (index)   # in p90 mode this cell is '-' (no meaningful percentile)
+    - Best epoch (index)   # in p90 mode this cell is '-'
 
-  # Table formats. Subset of {csv, txt, tex, html}. [] = no tables, missing = all four.
   table_formats: [tex]
-
-  # Plot formats. Subset of {png, pdf}. [] = no plots, missing = png only.
   plot_formats: [pdf]
-
-  # Languages for CSV header/label translation. Omit = use GUI config default.
   languages: [es, en]
 
-  # Base output path (no extension). GUI pre-fills the Save dialog with this.
-  # CLI uses it directly + appends "_<mode>" suffix.
   filename: kaist_day_focus
 
-  # Legend label overrides applied at export time (both scatter and PR curve).
   labels:
-    # Exact final-label overrides (keys from the render log)
-    "PCA (N=5)": "PCA"
-    "PCA (N=9)": "PCA"
-    "FA (N=5)": "FA"
-    "FA (N=9)": "FA"
-    "WAVELET (N=5)": "Wavelet mean"
-    "WAVELET (N=9)": "Wavelet mean"
-    "WAVELET_MAX (N=5)": "Wavelet max"
-    "WAVELET_MAX (N=9)": "Wavelet max"
-    "CURVELET (N=5)": "Curvelet mean"
-    "CURVELET (N=9)": "Curvelet mean"
-    "CURVELET_MAX (N=5)": "Curvelet max"
-    "CURVELET_MAX (N=9)": "Curvelet max"
-    "SSIM_V2 (N=5)": "SSIM"
-    "SSIM_V2 (N=9)": "SSIM"
-    "SUPERPIXEL (N=5)": "Superpixel"
-    "SUPERPIXEL (N=9)": "Superpixel"
-    "SOBEL_WEIGHTED (N=5)": "Sobel"
-    "SOBEL_WEIGHTED (N=9)": "Sobel"
-    "SSIM_V2": "SSIM"
-    "CURVELET": "Curvelet"
-    "CURVELET_MAX": "Curvelet Max"
-    "WAVELET": "Wavelet"
-    "WAVELET_MAX": "Wavelet Max"
-    "SOBEL_WEIGHTED": "Sobel Weighted"
-    "SUPERPIXEL": "Superpixel"
+    # The PR legend appends "(N=k)" with k = number of selected groups that share the equalization
+    # folder (3 without equalization, 2 with visible equalization); it is not the replication count.
+    "SOBEL_WEIGHTED (N=5)": "Sobel (thermal eq.)"
+    "SOBEL_WEIGHTED (N=9)": "Sobel (thermal eq.)"
+    "SOBEL_WEIGHTED": "Sobel (thermal eq.)"
+    "SUPERPIXEL (N=5)": "Superpixel (visible eq.)"
+    "SUPERPIXEL (N=2)": "Superpixel (visible eq.)"
+    "SUPERPIXEL (N=9)": "Superpixel (visible eq.)"
+    "SUPERPIXEL": "Superpixel (visible eq.)"
+    "PCA (N=5)": "PCA (no eq.)"
+    "PCA (N=3)": "PCA (no eq.)"
+    "PCA (N=9)": "PCA (no eq.)"
+    "PCA": "PCA (no eq.)"
+    "WAVELET_MAX (N=5)": "Wavelet max (no eq.)"
+    "WAVELET_MAX (N=3)": "Wavelet max (no eq.)"
+    "WAVELET_MAX (N=9)": "Wavelet max (no eq.)"
+    "WAVELET_MAX": "Wavelet max (no eq.)"
+    "WAVELET (N=5)": "Wavelet mean (no eq.)"
+    "WAVELET (N=3)": "Wavelet mean (no eq.)"
+    "WAVELET (N=9)": "Wavelet mean (no eq.)"
+    "WAVELET": "Wavelet mean (no eq.)"
+    "SSIM_V2 (N=5)": "SSIM (visible eq.)"
+    "SSIM_V2 (N=2)": "SSIM (visible eq.)"
+    "SSIM_V2 (N=9)": "SSIM (visible eq.)"
+    "SSIM_V2": "SSIM (visible eq.)"
+
+  plot_title: false
+  # 2026-10-30: drawn at the printed size (0.75 textwidth = 4.06 in) with the series font sizes
+  figsize: [4.06, 4.06]
+  fontsizes: {label: 8, tick: 7.5, legend: 7}
+  plot_styles:
+    "SOBEL_WEIGHTED (N=5)": {color: "#f23535", linestyle: "-", linewidth: 1.4}
+    "SOBEL_WEIGHTED (N=9)": {color: "#f23535", linestyle: "-", linewidth: 1.4}
+    "SOBEL_WEIGHTED": {color: "#f23535", linestyle: "-", linewidth: 1.4}
+    "SUPERPIXEL (N=5)": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "SUPERPIXEL (N=2)": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "SUPERPIXEL (N=9)": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "SUPERPIXEL": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "PCA (N=5)": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "PCA (N=3)": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "PCA (N=9)": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "PCA": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "WAVELET_MAX (N=5)": {color: "#78b01c", linestyle: "--", linewidth: 1.0}
+    "WAVELET_MAX (N=3)": {color: "#78b01c", linestyle: "--", linewidth: 1.0}
+    "WAVELET_MAX (N=9)": {color: "#78b01c", linestyle: "--", linewidth: 1.0}
+    "WAVELET_MAX": {color: "#78b01c", linestyle: "--", linewidth: 1.0}
+    "WAVELET (N=5)": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "WAVELET (N=3)": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "WAVELET (N=9)": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "WAVELET": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "SSIM_V2 (N=5)": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
+    "SSIM_V2 (N=2)": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
+    "SSIM_V2 (N=9)": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
+    "SSIM_V2": {color: "#cd5500", linestyle: "-", linewidth: 1.0}

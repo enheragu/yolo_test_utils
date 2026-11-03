@@ -1,5 +1,4 @@
-# LLVIP — top-6 fusion combinations by mAP50 (best mode)
-# Selected from llvip_all_best.tex: max 6 plots in the PR curve.
+# LLVIP — six leading methods by best p90, one configuration per method (max 6 plots in the PR curve).
 
 version: 1
 tab: train_compare
@@ -10,22 +9,24 @@ class: all
 selection:
   datasets: []
 
-  # Top 6 by mAP50 (raw, across all equalizations):
-  #   1. rgb_equalization/variance_llvip_pca             mAP50=0.9699
-  #   2. rgb_equalization/variance_llvip_ssim_v2         mAP50=0.9687
-  #   3. rgb_equalization/variance_llvip_wavelet_max     mAP50=0.9679
-  #   4. no_equalization/variance_llvip_superpixel       mAP50=0.9656
-  #   5. th_equalization/variance_llvip_ssim_v2          mAP50=0.9649
-  #   6. no_equalization/variance_llvip_ssim_v2          mAP50=0.9644
-  # One configuration per method, each at its best equalization condition
-  # (p90, normal fit; selection updated 2026-07-10 with the post seed-fix data)
+  # Six leading methods of the split by their best p90 (normal fit over the five
+  # replications), one configuration per method, each at its best equalization
+  # condition. Same rule as the KAIST night focus preset. Selection of 2026-10-31
+  # with the series metric (COCO mAP50); with the YOLO mAP50 of the validator
+  # (2026-10-28) Curvelet max (no eq.) was sixth instead of Wavelet max.
+  #   PCA           visible eq. p90 0.9641
+  #   SSIM          no eq.      p90 0.9638
+  #   FA            no eq.      p90 0.9633
+  #   Wavelet mean  no eq.      p90 0.9554
+  #   Superpixel    no eq.      p90 0.9538
+  #   Wavelet max   visible eq. p90 0.9529 (no eq. 0.9526; Curvelet max no eq. 0.9524)
   variance_groups:
     - no_equalization/variance_llvip_ssim_v2
-    - rgb_equalization/variance_llvip_pca
-    - no_equalization/variance_llvip_superpixel
     - no_equalization/variance_llvip_fa
+    - rgb_equalization/variance_llvip_pca
+    - no_equalization/variance_llvip_wavelet
     - rgb_equalization/variance_llvip_wavelet_max
-    - no_equalization/variance_llvip_sobel_weighted
+    - no_equalization/variance_llvip_superpixel
 
 export:
   plots:
@@ -56,16 +57,56 @@ export:
     "SOBEL_WEIGHTED": "Sobel Weighted"
     "SUPERPIXEL": "Superpixel"
     # Exact final-label overrides: one config per method, annotated with its
-    # equalization condition (keys from the render log, both mode variants)
-    "SSIM_V2 (N=4)": "SSIM (no eq.)"
+    # equalization condition (keys from the render log; bare keys kept for safety)
     "SSIM_V2 (N=5)": "SSIM (no eq.)"
-    "PCA (N=2)": "PCA (visible eq.)"
-    "PCA (N=5)": "PCA (visible eq.)"
-    "SUPERPIXEL (N=4)": "Superpixel (no eq.)"
-    "SUPERPIXEL (N=5)": "Superpixel (no eq.)"
-    "FA (N=4)": "FA (no eq.)"
+    "SSIM_V2": "SSIM (no eq.)"
     "FA (N=5)": "FA (no eq.)"
-    "WAVELET_MAX (N=2)": "Wavelet max (visible eq.)"
+    "FA": "FA (no eq.)"
+    "PCA (N=5)": "PCA (visible eq.)"
+    "PCA": "PCA (visible eq.)"
+    "WAVELET (N=5)": "Wavelet mean (no eq.)"
+    "WAVELET": "Wavelet mean (no eq.)"
     "WAVELET_MAX (N=5)": "Wavelet max (visible eq.)"
-    "SOBEL_WEIGHTED (N=4)": "Sobel (no eq.)"
-    "SOBEL_WEIGHTED (N=5)": "Sobel (no eq.)"
+    "WAVELET_MAX": "Wavelet max (visible eq.)"
+    "SUPERPIXEL (N=5)": "Superpixel (no eq.)"
+    "SUPERPIXEL": "Superpixel (no eq.)"
+    # Keys of the variance_compare plot, which numbers the curves per equalization condition
+    # (four configurations without equalization, two with visible-only equalization).
+    "SSIM_V2 (N=4)": "SSIM (no eq.)"
+    "FA (N=4)": "FA (no eq.)"
+    "WAVELET (N=4)": "Wavelet mean (no eq.)"
+    "SUPERPIXEL (N=4)": "Superpixel (no eq.)"
+    "PCA (N=2)": "PCA (visible eq.)"
+    "WAVELET_MAX (N=2)": "Wavelet max (visible eq.)"
+
+  # Export cosmetics (2026-10-28): no in-figure title (the caption names the split) and one
+  # color per method across the three PR figures (max variants dashed, Sobel and PCA thicker).
+  # Colours (2026-10-28) = series palette (GUI palette of yolo_test_utils): PCA blue, Wavelet green, SSIM extended
+  # orange (the palette yellow is too light for a line on white), Sobel red, Curvelet purple, Superpixel brown, FA cyan.
+  plot_title: false
+  # 2026-10-30: drawn at the printed size (0.75 textwidth = 4.06 in) with the series font sizes
+  figsize: [4.06, 4.06]
+  fontsizes: {label: 8, tick: 7.5, legend: 7}
+  legend_loc: lower left
+  plot_styles:
+    "SSIM_V2": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
+    "CURVELET": {color: "#a66497", linestyle: "-", linewidth: 1.0}
+    "CURVELET_MAX": {color: "#a66497", linestyle: "--", linewidth: 1.0}
+    "WAVELET": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "WAVELET_MAX": {color: "#78b01c", linestyle: "--", linewidth: 1.0}
+    "SOBEL_WEIGHTED": {color: "#f23535", linestyle: "-", linewidth: 1.4}
+    "SUPERPIXEL": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "SSIM_V2 (N=5)": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
+    "FA (N=5)": {color: "#17becf", linestyle: "-", linewidth: 1.0}
+    "FA": {color: "#17becf", linestyle: "-", linewidth: 1.0}
+    "PCA (N=5)": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "PCA": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "WAVELET (N=5)": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "WAVELET_MAX (N=5)": {color: "#78b01c", linestyle: "--", linewidth: 1.0}
+    "SUPERPIXEL (N=5)": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "SSIM_V2 (N=4)": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
+    "FA (N=4)": {color: "#17becf", linestyle: "-", linewidth: 1.0}
+    "WAVELET (N=4)": {color: "#78b01c", linestyle: "-", linewidth: 1.0}
+    "SUPERPIXEL (N=4)": {color: "#8c564b", linestyle: "-", linewidth: 1.0}
+    "PCA (N=2)": {color: "#0171ba", linestyle: "-", linewidth: 1.2}
+    "WAVELET_MAX (N=2)": {color: "#78b01c", linestyle: "--", linewidth: 1.0}

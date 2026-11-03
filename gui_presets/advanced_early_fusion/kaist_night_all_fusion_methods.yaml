@@ -13,12 +13,12 @@ class: all
 selection:
   datasets: []
   variance_groups:
-    - no_equalization/variance_llvip_curvelet_night
-    - no_equalization/variance_llvip_curvelet_max_night
-    - no_equalization/variance_llvip_wavelet_night
-    - no_equalization/variance_llvip_wavelet_max_night
-    - no_equalization/variance_llvip_ssim_v2_night
-    - no_equalization/variance_llvip_fa_night
+    - no_equalization/variance_kaist_curvelet_night
+    - no_equalization/variance_kaist_curvelet_max_night
+    - no_equalization/variance_kaist_wavelet_night
+    - no_equalization/variance_kaist_wavelet_max_night
+    - no_equalization/variance_kaist_ssim_v2_night
+    - no_equalization/variance_kaist_fa_night
     - no_equalization/variance_kaist_pca_night
     - no_equalization/variance_kaist_sobel_weighted_night
     - no_equalization/variance_kaist_superpixel_night
