@@ -141,6 +141,28 @@ The repository contains different packages and folders:
 - [ ] `yolo_config` includes configuration files both for dataset, model and hyperparameters. Note that some CFG are templated to be generated during execution.
 
 
+### GUI: trainings and tagged re-validations
+
+Every training run stores its own validation in `runs/detect/<eq>/<group>/<rep>/results.yaml`. A
+validation launched later with `--result-tag <tag>` (cross-dataset, modality ablation, distorted
+test set...) re-evaluates that same trained model and stores its results in
+`runs/detect/<eq>/<group>/<rep>/<tag>/<run>/results.yaml`.
+
+The analyzer discovers those runs structurally (a results file whose grandparent directory is a
+training rep), so a new tag needs no code change, and lists each tag as a virtual model
+`<group>@<tag>` holding the same reps as the training group it comes from. Therefore the N
+re-validated reps behave as one more variance set (mean, percentiles, tables and plots included),
+and never mix with the training group they come from.
+
+Each entry merges the training metadata of its rep (train curves, args, best epoch, duration) with
+the validation of the tagged run (metrics, test set, number of images). RAW files are never
+modified: the merge only happens in memory and in the GUI cache.
+
+The `Validation:` selector of each tab chooses what is listed: `training` (default, the same view
+as before tagged runs existed), one tag, or `all` to compare a method with its re-validations side
+by side. The `npzfix` tag is the exception: being a correction of the validation of the rep itself,
+it replaces the metrics of its parent instead of being listed apart.
+
 ### Python scripts:
 
 Scripts that can be executed are (see first section about how to run the utilities) :
