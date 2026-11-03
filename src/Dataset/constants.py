@@ -6,6 +6,7 @@ from .fusion_methods.static_image_compression import   combine_vths_v2, combine_
 from .fusion_methods.pca_fa_compression import combine_rgbt_pca_to3ch, combine_rgbt_fa_to3ch, combine_rgbt_pca_full, combine_rgbt_fa_full, preprocess_rgbt_pca_full, preprocess_rgbt_fa_full, combine_rgbt_pca_to1ch, combine_rgbt_fa_to1ch, combine_rgbt_alpha_pca_to3ch
 from .fusion_methods.wavelets_mdmr_compression import combine_rgbt_wavelet_max, combine_rgbt_wavelet, combine_rgbt_curvelet_max, combine_rgbt_curvelet
 from .fusion_methods.local_filter_fusion import combine_rgbt_ssim, combine_rgbt_ssim_v2, combine_rgbt_superpixel, combine_rgbt_sobel_weighted
+from .fusion_methods.review_contribution import review_contribution_options
 import hashlib
 import inspect
 from pathlib import Path
@@ -180,10 +181,15 @@ _attach_fusion_versions(dataset_options)
 _attach_fusion_versions(fa_pca_options)
 _attach_fusion_versions(wavelets_options)
 _attach_fusion_versions(local_filter_options)
+_attach_fusion_versions(review_contribution_options)
 
 dataset_options.update(fa_pca_options)
 dataset_options.update(wavelets_options)
 dataset_options.update(local_filter_options)
+# Synthetic probes of KNOWN alpha (anchor-interpolation reference curve, see
+# Dataset/fusion_methods/review_contribution.py).  Registered like any other
+# option: only generated when a queue entry asks for one.
+dataset_options.update(review_contribution_options)
 dataset_options_keys = ['visible', 'lwir'] + list(dataset_options.keys())
 
 # Dataset class to take into account when generating YOLO style dataset

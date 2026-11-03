@@ -30,6 +30,7 @@ from utils import updateSymlink
 from Dataset.constants import class_data, dataset_whitelist, dataset_blacklist, llvip_annotation_path, llvip_images_path, llvip_yolo_dataset_path, llvip_sets_paths
 from Dataset.constants import images_folder_name, labels_folder_name, visible_folder_name, lwir_folder_name
 from Dataset.th_equalization import th_equalization, rgb_equalization
+from Dataset.LLVIP.llvip_distortion import is_distortion_tag, apply_distortion, write_manifest, verify_dataset
 # from .check_dataset import checkImageLabelPairs
 
 from utils import log, bcolors
@@ -156,16 +157,25 @@ def processLineLabels(new_dataset_label_paths, dataset_format, relabeling, line)
     processXML(root_label_path, output_paths, dataset_format, relabeling)
 
 
-def processLineImages(data_set_name, rgb_eq, thermal_eq, relabeling, line):
+def _jpeg_roundtrip(img):
+    """EEHA (2026-10-18): the old LLVIP base was written as JPEG (cv.imwrite default quality) and read back
+    before fusion; reproduce that cycle in memory so the new lossless (PNG) base keeps identical pixels."""
+    ok, buf = cv.imencode('.jpg', img)
+    if not ok:
+        raise RuntimeError('cv.imencode .jpg failed')
+    return cv.imdecode(buf, cv.IMREAD_GRAYSCALE if img.ndim == 2 else cv.IMREAD_COLOR)
+
+
+def processLineImages(data_set_name, rgb_eq, thermal_eq, distortion_correct, relabeling, line):
     processed = {lwir_folder_name: {}, visible_folder_name: {}}
 
     for data_type in (lwir_folder_name, visible_folder_name):
-    
+
         # Create images
         image_path = os.path.join(data_type, line)
         root_image_path = os.path.join(llvip_images_path,f"{image_path}.jpg")
         file_name = line.split("/")[-1]
-        new_image_path = os.path.join(llvip_yolo_dataset_path,data_set_name,data_type,images_folder_name,f"{file_name}.jpg")
+        new_image_path = os.path.join(llvip_yolo_dataset_path,data_set_name,data_type,images_folder_name,f"{file_name}.png")  # EEHA 2026-10-18: lossless base
 
         # print(f"{root_image_path = }; {new_image_path = }")
         # Apply clahe equalization to LWIR images if needed, or add symlink instead
@@ -175,19 +185,28 @@ def processLineImages(data_set_name, rgb_eq, thermal_eq, relabeling, line):
         else:
             img = cv.imread(root_image_path)
 
+        # Inyección de desalineamiento (campaña de robustez, HANDOFF_llvip_distortion_campaign.md):
+        # SOLO el térmico, ANTES de la ecualización (mismo orden que el pipeline de KAIST) y
+        # SOLO si el valor es un tag registrado (nunca truthiness: True/False = flujo clásico).
+        if 'lwir' in data_type and is_distortion_tag(distortion_correct):
+            img = apply_distortion(img, file_name, distortion_correct)
+
+        # EEHA (2026-10-18): two-pass equalization applied HERE (base generation); process_image no longer equalizes.
+        # LLVIP: eq -> JPEG round trip -> eq, exactly the old base(JPEG) + process_image(eq) path, stored as PNG.
         if 'lwir' in data_type and str(thermal_eq).lower() != 'none':
-            img = th_equalization(img, thermal_eq)
+            img = th_equalization(_jpeg_roundtrip(th_equalization(img, thermal_eq)), thermal_eq)
             cv.imwrite(new_image_path, img)
         elif 'visible' in data_type and str(rgb_eq).lower() != 'none':
             # log(new_image_path)
             # Create or update symlink if already exists
             # updateSymlink(root_image_path, new_image_path)
-            img = rgb_equalization(img, rgb_eq)
+            img = rgb_equalization(_jpeg_roundtrip(rgb_equalization(img, rgb_eq)), rgb_eq)
             cv.imwrite(new_image_path, img)
         else:
             # Create or update symlink if already exists
             # updateSymlink(root_image_path, new_image_path)
             ## Now needs transform anyway
+            img = _jpeg_roundtrip(img)  # the old base was a JPEG re-encode of the raw image
             cv.imwrite(new_image_path, img)
         
         check_image(new_image_path)
@@ -203,7 +222,7 @@ def upateProcessedSymlinks(pre_processed, data_set_name, line):
         img_new_path = img_root_path.replace(img_root_path.split("/")[-4], data_set_name)
         updateSymlink(img_root_path, img_new_path)
 
-        label_root_path = pre_processed[data_type][line].replace(images_folder_name, labels_folder_name).replace('.jpg', '.txt')
+        label_root_path = os.path.splitext(pre_processed[data_type][line].replace(images_folder_name, labels_folder_name))[0] + '.txt'  # EEHA: extension-agnostic (base is .png)
         label_new_path = label_root_path.replace(label_root_path.split("/")[-4], data_set_name)
         # Check if there is labels root path or is just a background image
         if os.path.exists(label_root_path):
@@ -258,7 +277,7 @@ def llvipToYolo(dataset_format = 'llvip_coco', rgb_eq = 'none', thermal_eq = 'no
                     images_list_symlink = [image for image in lines_list if image in pre_processed[visible_folder_name]]
 
                     with Pool() as pool:
-                        func = partial(processLineImages, data_set_name, rgb_eq, thermal_eq, relabeling)
+                        func = partial(processLineImages, data_set_name, rgb_eq, thermal_eq, distortion_correct, relabeling)
                         results = pool.map(func, images_list_create)
 
                         for result in results:
@@ -280,6 +299,18 @@ def llvipToYolo(dataset_format = 'llvip_coco', rgb_eq = 'none', thermal_eq = 'no
     # checkImageLabelPairs(llvip_yolo_dataset_path)
     log(f"[llvipToYolo::llvipToYolo] Finished procesing {dataset_processed} datasets. Output datasests are located in {llvip_yolo_dataset_path}")
     log(f"[llvipToYolo::llvipToYolo] Class dict is now: {class_data[dataset_format]}")
+
+    if is_distortion_tag(distortion_correct):
+        # Manifest (receta autodescriptiva junto a los datos) + verificación por píxeles
+        # ESTRICTA: compara N imágenes contra warp(crudo)+eq re-codificado con la MISMA
+        # matriz que usó la generación. Si no cuadra, lanza -> mejor fallar la entrada
+        # aquí que entrenar 10 días sobre datos que no son los que creemos.
+        manifest_path = write_manifest(llvip_yolo_dataset_path, distortion_correct)
+        log(f"[llvipToYolo::llvipToYolo] Distortion manifest written to {manifest_path}")
+        report = verify_dataset(llvip_yolo_dataset_path, level=distortion_correct,
+                                rgb_eq=rgb_eq, thermal_eq=thermal_eq, sample=15, strict=True)
+        log(f"[llvipToYolo::llvipToYolo] Distortion verification OK: {report['checked']} imgs "
+            f"({report['exact']} exact / {report['within_tolerance']} in tolerance).")
 
 
 if __name__ == '__main__':

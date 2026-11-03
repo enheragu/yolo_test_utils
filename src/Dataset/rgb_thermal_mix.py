@@ -58,8 +58,13 @@ def process_image(yolo_dataset_path, folder, combine_method, option_path, datase
 
     start_time = time.perf_counter()
     
-    th_img = th_equalization(th_img, thermal_eq)
-    rgb_img = rgb_equalization(rgb_img, rgb_eq)
+    # EEHA (2026-10-18): no equalization here any more; both passes are applied when the base images are
+    # generated (kaistToYolo / llvipToYolo), so fused inputs keep the two passes they always had.
+    # EEHA (2026-10-23): ...except the visible round trip. The old code called rgb_equalization(rgb_img, rgb_eq)
+    # here unconditionally; with 'none' that is a lossy BGR->YCrCb->BGR round trip that every model trained
+    # with a non-equalized visible channel received. Keep it so regenerated inputs match the trained ones.
+    if str(rgb_eq).lower() == 'none':
+        rgb_img = rgb_equalization(rgb_img, 'none')
 
     base, _ = os.path.splitext(f"{option_path}/{image}")
     new_img_path = base + extension
@@ -128,15 +133,18 @@ def make_dataset(option, dataset_format = 'kaist_coco', rgb_eq = 'none', thermal
                     if key == ord('q') or key == ord('Q') or key == 27:
                         break
         else:
-            # Iterate images multiprocessing
-            # with Pool(processes = 5) as pool:
-            with Pool() as pool:    
-                func = partial(process_image, yolo_version_dataset_path, folder, dataset_options[option]['merge'], option_path, dataset_format, rgb_eq, thermal_eq, dataset_options[option]['extension'])
-                # results = pool.map(func, images_list_create)
-                results = p_map(func, images_list_create, ncols=170, desc=f"                          {option.title()} fusion: ")
+            # Iterate images multiprocessing.
+            # EEHA (generation RAM): the previous `with Pool()` created an EXTRA unused pool (its
+            # pool.map was commented out) -> cpu_count idle processes holding RAM; removed. p_map
+            # already creates its own pool. Bound it to EEHA_GEN_WORKERS (default min(cpu_count,12)) so
+            # generation (each worker loads RGB+thermal and computes the fusion) does not exhaust RAM
+            # on the 5080s (31GB). Raise/lower via env EEHA_GEN_WORKERS for more speed or less RAM.
+            _gen_workers = int(os.environ.get('EEHA_GEN_WORKERS', 0)) or min(os.cpu_count() or 8, 12)
+            func = partial(process_image, yolo_version_dataset_path, folder, dataset_options[option]['merge'], option_path, dataset_format, rgb_eq, thermal_eq, dataset_options[option]['extension'])
+            results = p_map(func, images_list_create, num_cpus=_gen_workers, ncols=170, desc=f"                          {option.title()} fusion: ")
 
-                execution_times = [result[1] for result in results]
-                execution_time_all.extend(execution_times)
+            execution_times = [result[1] for result in results]
+            execution_time_all.extend(execution_times)
         
         # Symlink
         for image in images_list_symlink:

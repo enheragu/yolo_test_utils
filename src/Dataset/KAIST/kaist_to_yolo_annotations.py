@@ -233,18 +233,22 @@ def processLineImages(data_set_name, rgb_eq, thermal_eq, distortion_correct, rel
         else:
             img = cv.imread(root_image_path)
 
-        if distortion_correct:
+        # 'is True' y no truthiness: distortion_correct puede ser un tag str de inyección
+        # LLVIP ('dist75'); una cadena no vacía colaría por esta rama de corrección KAIST.
+        # (Con -df kaist_* + tag el parser ya rechaza, esto es el cinturón.)
+        if distortion_correct is True:
             img = generateCorrectedImage(img, data_type, image_path=root_image_path)
 
         try:
+            # EEHA (2026-10-18): two-pass equalization applied HERE (base generation); process_image no longer equalizes.
             if 'lwir' in data_type and str(thermal_eq).lower() != 'none':
-                img = th_equalization(img, thermal_eq)
+                img = th_equalization(th_equalization(img, thermal_eq), thermal_eq)
                 cv.imwrite(new_image_path, img)
             elif 'visible' in data_type and str(rgb_eq).lower() != 'none':
                 # log(new_image_path)
                 # Create or update symlink if already exists
                 # updateSymlink(root_image_path, new_image_path)
-                img = rgb_equalization(img, rgb_eq)
+                img = rgb_equalization(rgb_equalization(img, rgb_eq), rgb_eq)
                 cv.imwrite(new_image_path, img)
             else:
                 # Create or update symlink if already exists

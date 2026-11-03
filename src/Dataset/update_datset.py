@@ -60,11 +60,18 @@ def getKaistData():
 """
     Returns true if generated dataset does not match the expected options
 """
-def resetDatset(options, dataset_format, rgb_eq, thermal_eq, distortion_correct = True, relabeling = True):
-    global dataset_generated_cache
+# EEHA (2026-10-18): equalization is applied twice at base generation (LLVIP base stored as PNG); bases
+# generated before this change lack this key and are regenerated instead of reused.
+EQUALIZATION_PASSES = 2
+# EEHA (2026-10-23): fused inputs restored to the old visible YCrCb round trip (rgb_thermal_mix.process_image).
+# Bases generated before lack this key and are regenerated, so no fused image of the unfixed code is reused.
+FUSION_INPUT_REVISION = '2026-10-23'
 
-    if os.path.exists(dataset_generated_cache):
-        data = parseYaml(dataset_generated_cache)
+def resetDatset(options, dataset_format, rgb_eq, thermal_eq, distortion_correct = True, relabeling = True, record_path = None):
+    # EEHA (audit 2026-10-13): the record lives inside the dataset's own YOLO folder, so it always
+    # describes that folder (it used to be a single file shared by KAIST and LLVIP).
+    if record_path is not None and os.path.exists(record_path):
+        data = parseYaml(record_path)
         log(f"Previous dataset generated as: format {data['dataset_format']}; rgb_eq: {data['rgb_eq']}; thermal_eq: {data['thermal_eq']}; distortion_correct: {data['distortion_correct']}; relabeling: {data['relabeling']}.")
         log(f"Current  dataset requested as: format {dataset_format}; rgb_eq: {rgb_eq}; thermal_eq: {thermal_eq}; distortion_correct: {distortion_correct}; relabeling: {relabeling}.")
             
@@ -73,7 +80,9 @@ def resetDatset(options, dataset_format, rgb_eq, thermal_eq, distortion_correct 
         if  'rgb_eq' in data and data['rgb_eq'] == rgb_eq and \
             'thermal_eq' in data and data['thermal_eq'] == thermal_eq and \
             'distortion_correct' in data and data['distortion_correct'] == distortion_correct and\
-            'relabeling' in data and data['relabeling'] == relabeling:
+            'relabeling' in data and data['relabeling'] == relabeling and \
+            data.get('equalization_passes') == EQUALIZATION_PASSES and \
+            data.get('fusion_input_revision') == FUSION_INPUT_REVISION:
             log(f"No dataset reset is needed.")
             return False
         # Just for logging
@@ -83,11 +92,9 @@ def resetDatset(options, dataset_format, rgb_eq, thermal_eq, distortion_correct 
 
     return True
     
-def dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct = True, relabeling = True):
-    global dataset_generated_cache
-
-    if os.path.exists(dataset_generated_cache):
-        data = parseYaml(dataset_generated_cache)
+def dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct = True, relabeling = True, record_path = None):
+    if os.path.exists(record_path):
+        data = parseYaml(record_path)
     else:
         data = {'options': [], 'dataset_format': '-', 'rgb_eq': '-', 'thermal_eq': '-'}
 
@@ -98,9 +105,11 @@ def dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct
     data['last_update'] = getTimetagNow()
     data['distortion_correct'] = distortion_correct
     data['relabeling'] = relabeling
+    data['equalization_passes'] = EQUALIZATION_PASSES
+    data['fusion_input_revision'] = FUSION_INPUT_REVISION
     data['options'] = list(set(data['options']))
     
-    dumpYaml(dataset_generated_cache, data, mode = "w+")
+    dumpYaml(record_path, data, mode = "w+")
 
 
 def _option_materialized(dataset_yolo_path, option, only_test, condition_list=None):
@@ -185,7 +194,8 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
         
         # make sure that kaist-yolo path exists
 
-        if os.path.exists(dataset_yolo_path) and resetDatset(options=options, dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, distortion_correct=distortion_correct, relabeling=relabeling):
+        record_path = os.path.join(dataset_yolo_path, '.dataset_generation_options.cache')
+        if os.path.exists(dataset_yolo_path) and resetDatset(options=options, dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, distortion_correct=distortion_correct, relabeling=relabeling, record_path=record_path):
             log(f'[UpdateDataset::checkDataset] Deleting previous dataset generated as options does not match current request.', bcolors.WARNING)
             shutil.rmtree(dataset_yolo_path)
 
@@ -212,8 +222,8 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
             elif 'llvip' in dataset_format:
                 llvipToYolo(dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, distortion_correct=distortion_correct, relabeling=relabeling)
             # Update with new options
-            dumpCacheFile('lwir', dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling)
-            dumpCacheFile('visible', dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling)
+            dumpCacheFile('lwir', dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling, record_path=record_path)
+            dumpCacheFile('visible', dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling, record_path=record_path)
             setfolders = [ f.path for f in os.scandir(dataset_yolo_path) if f.is_dir() ]
             options_found = [ f.name for f in os.scandir(setfolders[0]) if f.is_dir() ] if setfolders else []
         else:
@@ -245,7 +255,7 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
                     equiv_path = os.path.join(split.path, equiv)
                     if os.path.exists(equiv_path):
                         updateSymlink(equiv_path, os.path.join(split.path, option))
-                dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling)
+                dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling, record_path=record_path)
                 continue
 
             # Otherwise (re)generate the missing part (only_test filters splits; make_dataset skips existing)
@@ -253,7 +263,7 @@ def checkDataset(options = [], dataset_format = 'kaist_coco', rgb_eq = 'none', t
             if "preprocess" in dataset_options[option]:
                 dataset_options[option]["preprocess"](dataset_format)
             make_dataset(option=option, dataset_format=dataset_format, rgb_eq=rgb_eq, thermal_eq=thermal_eq, yolo_version_dataset_path=dataset_yolo_path, only_test=only_test, condition_list=condition_list)
-            dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling)
+            dumpCacheFile(option, dataset_format, rgb_eq, thermal_eq, distortion_correct, relabeling, record_path=record_path)
 
 if __name__ == '__main__':
     parser = ArgumentParser(description="Checks if dataset exists in expected location and generates it if not (download, extract, reformat or regenerate).")
