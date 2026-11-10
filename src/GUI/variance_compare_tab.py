@@ -412,8 +412,9 @@ class VarianceComparePlotter(BaseClassPlotter):
                             log(f"[{self.__class__.__name__}] Key error problem generating curve for {key} for {py_tag} plot. It wont be generated. Missing key in data dict: {e}", bcolors.ERROR)
                             
 
-                ax.set_xlim(0, 1)
-                ax.set_ylim(0, 1)
+                _lim = (getattr(self, 'export_axis_limits', None) or {}).get(canvas_key) or {}   # export.axis_limits (headless render)
+                ax.set_xlim(*_lim.get('x', (0, 1)))
+                ax.set_ylim(*_lim.get('y', (0, 1)))
                 # self.ax.legend(bbox_to_anchor=(1.04, 1), loc='upper left')
                 ax.set_title(f'{ylabel}-{xlabel} Curve')
 

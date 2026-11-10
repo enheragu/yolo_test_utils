@@ -125,6 +125,10 @@ def render(preset_path, output_override=None, load_from_cache=False, force_updat
         tab.figure_tab_widget.export_figsize = tab.export_figsize
         tab.figure_tab_widget.export_fontsizes = tab.export_fontsizes
         tab.figure_tab_widget.export_legend_loc = _export_opts.get('legend_loc')
+    # Optional axis limits (2026-11-10): export.axis_limits = {canvas key: {x: [lo, hi], y: [lo, hi]}}, e.g.
+    # {'PR Curve': {x: [0.8, 1.0]}} to show only the informative range of a curve. Curves keep their full data;
+    # without the option, or for an axis it does not name, the plot keeps the default (0, 1).
+    tab.export_axis_limits = _export_opts.get('axis_limits') or {}
 
     iterations = _resolve_modes(preset)
     log(f"[render] Rendering {len(iterations)} variant(s): {[m for m, _ in iterations]}")

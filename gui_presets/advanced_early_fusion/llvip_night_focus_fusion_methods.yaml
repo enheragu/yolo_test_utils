@@ -88,6 +88,10 @@ export:
   figsize: [4.06, 4.06]
   fontsizes: {label: 8, tick: 7.5, legend: 7}
   legend_loc: lower left
+  # 2026-11-10: recall axis from 0.8, where the curves differ; below it the six curves keep a precision
+  # above 0.98 (stated in the caption of the article). Applies to the best and p90 renders alike.
+  axis_limits:
+    "PR Curve": {x: [0.8, 1.0]}
   plot_styles:
     "SSIM_V2": {color: "#cd5500", linestyle: "-", linewidth: 1.0}
     "CURVELET": {color: "#a66497", linestyle: "-", linewidth: 1.0}
