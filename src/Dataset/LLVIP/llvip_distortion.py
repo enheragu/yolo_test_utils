@@ -3,9 +3,11 @@
 """Inyección determinista de desalineamiento RGB-T en LLVIP.
 
 Campaña de robustez al desalineamiento (scripts/HANDOFF_llvip_distortion_campaign.md):
-se deforma SOLO el canal térmico con transformadas muestreadas del desalineamiento real
-de KAIST (sets nocturnos), dejando visible y labels intactos — la GT queda anclada al
-visible, que es la situación de KAIST.
+se deforma UNA modalidad con transformadas muestreadas del desalineamiento real de KAIST
+(sets nocturnos), dejando la otra y las labels intactas, de modo que la GT queda anclada a
+la modalidad NO deformada. Cada nivel declara cuál deforma ('warped_modality'): 'dist75'
+deforma el térmico; 'dist75vis' es su espejo y deforma el visible con la MISMA transformada
+por imagen (mismo desplazamiento respecto a las labels que tuvo el térmico en 'dist75').
 
 Diseño clave:
   - El pool (yolo_config/distortion/kaist_night_pool_p95.npz) guarda las matrices CRUDAS
@@ -42,16 +44,26 @@ POOL_PATH = REPO_ROOT / 'yolo_config' / 'distortion' / 'kaist_night_pool_p95.npz
 # identidad del experimento y va registrada en el manifest y en results/run_opts.
 CAMPAIGN_SEED = 'eeha_dist_v1'
 
+# Carpetas de modalidad de la base LLVIP (= Dataset.constants lwir_folder_name y
+# visible_folder_name; no se importan para no arrastrar la cadena de imports del pipeline).
+MODALITIES = ('lwir', 'visible')
+
 # Registro de niveles: la ÚNICA fuente de verdad de qué valores de --distortion_correct
 # son tags de inyección (argument_parser valida contra esto). 'alpha_key' referencia un
 # escalar guardado en el pool npz para que la derivación quede auditada en el fichero.
+# 'warped_modality' es la modalidad que se deforma (una de MODALITIES).
 LEVELS = {
     'dist75': {
         'alpha_key': 'alpha_p75',   # P75(d_mean)/P50(d_mean) del pool filtrado = 1.481290
         'grid_scale': 2.0,          # rejilla KAIST 640x512 -> LLVIP 1280x1024
         'invert': True,             # el pool es CORRECTOR; inyectar = aplicar su inversa
+        'warped_modality': 'lwir',
     },
 }
+# Espejo de dist75: mismos parámetros (y la clave de muestreo no depende del nivel), así que
+# cada imagen recibe la misma matriz; solo cambia la modalidad deformada.
+LEVELS['dist75vis'] = {**LEVELS['dist75'], 'warped_modality': 'visible'}
+assert all(spec['warped_modality'] in MODALITIES for spec in LEVELS.values())
 
 LLVIP_SHAPE = (1280, 1024)          # (w, h) nativo de LLVIP
 
@@ -59,6 +71,11 @@ LLVIP_SHAPE = (1280, 1024)          # (w, h) nativo de LLVIP
 def is_distortion_tag(value):
     """True si value es un tag de nivel registrado (p.ej. 'dist75')."""
     return isinstance(value, str) and value in LEVELS
+
+
+def warped_modality(level):
+    """Modalidad que deforma un nivel registrado ('lwir' o 'visible')."""
+    return LEVELS[level]['warped_modality']
 
 
 _pool_cache = {}
@@ -108,8 +125,9 @@ def transform_for_name(image_name, level, pool_path=POOL_PATH):
 
 
 def apply_distortion(image, image_name, level, pool_path=POOL_PATH):
-    """Warp del canal térmico. BORDER_REPLICATE (sin mosaico: no reproducir el artefacto
-    de KAIST) + INTER_LINEAR. La imagen debe ser la LLVIP nativa (1280x1024)."""
+    """Warp de la imagen dada (la de la modalidad del nivel, gris o color; quién llama decide
+    con warped_modality). BORDER_REPLICATE (sin mosaico: no reproducir el artefacto de KAIST)
+    + INTER_LINEAR. La imagen debe ser la LLVIP nativa (1280x1024)."""
     M = transform_for_name(image_name, level, pool_path)
     h, w = image.shape[:2]
     return cv.warpAffine(image, M, (w, h), flags=cv.INTER_LINEAR,
@@ -121,6 +139,7 @@ def manifest_data(level, pool_path=POOL_PATH):
     spec = LEVELS[level]
     pool = load_pool(pool_path)
     sha = hashlib.sha256(open(pool_path, 'rb').read()).hexdigest()
+    intact = next(m for m in MODALITIES if m != spec['warped_modality'])
     return {
         'distortion_level': level,
         'campaign_seed': CAMPAIGN_SEED,
@@ -131,7 +150,7 @@ def manifest_data(level, pool_path=POOL_PATH):
         'invert': bool(spec['invert']),
         'border_mode': 'BORDER_REPLICATE',
         'interpolation': 'INTER_LINEAR',
-        'warped_modality': 'lwir (visible y labels intactos)',
+        'warped_modality': f"{spec['warped_modality']} ({intact} y labels intactos)",
         'pool_file': os.path.relpath(str(pool_path), str(REPO_ROOT)),
         'pool_sha256': sha,
         'pool_n': int(len(pool['transforms'])),
@@ -187,9 +206,10 @@ def verify_dataset(dataset_root, level=None, raw_root=None, sample=25,
                    rgb_eq='none', thermal_eq='none'):
     """Verifica por píxeles que el dataset generado es el que debe ser.
 
-    level None  -> se espera SIN distorsión (lwir == eq(crudo) re-codificado).
-    level tag   -> lwir == eq(warp(crudo)) re-codificado (warp ANTES de la eq, el mismo
-                   orden que el pipeline de generación); visible == rgb_eq(crudo).
+    level None  -> se espera SIN distorsión (cada modalidad == eq(crudo) re-codificado).
+    level tag   -> la modalidad del nivel (warped_modality) == eq(warp(crudo)) re-codificado
+                   (warp ANTES de la eq, el mismo orden que el pipeline de generación); la
+                   otra == eq(crudo).
 
     rgb_eq/thermal_eq deben ser la receta con la que se generó el dataset (la de
     .dataset_generation_options.cache / la entrada de cola) — el primer uso en frío
@@ -243,19 +263,15 @@ def verify_dataset(dataset_root, level=None, raw_root=None, sample=25,
                 if raw_path is None:
                     report['failures'].append(f"{key}/{name}: crudo no encontrado")
                     continue
-                if data_type == 'lwir':
-                    expected = cv.imread(raw_path, cv.IMREAD_GRAYSCALE)
-                    if level is not None:
-                        expected = apply_distortion(expected, name, level)
-                    kind = thermal_eq                              # eq DESPUÉS del warp
-                    got = cv.imread(path, cv.IMREAD_GRAYSCALE)
-                else:
-                    expected = cv.imread(raw_path)   # visible NUNCA se deforma
-                    kind = rgb_eq
-                    got = cv.imread(path)
+                flags = cv.IMREAD_GRAYSCALE if data_type == 'lwir' else cv.IMREAD_COLOR
+                expected = cv.imread(raw_path, flags)
+                got = cv.imread(path, flags)
+                kind = thermal_eq if data_type == 'lwir' else rgb_eq
                 if expected is None or got is None:
                     report['failures'].append(f"{key}/{name}: imread None")
                     continue
+                if level is not None and data_type == warped_modality(level):
+                    expected = apply_distortion(expected, name, level)   # eq DESPUÉS del warp
                 # EEHA (2026-10-29): misma receta que la base desde el parche eq2 (18-oct,
                 # llvip_to_yolo_annotations.processLineImages): con eq, eq -> ida y vuelta JPEG -> eq,
                 # guardada en PNG; sin eq, la ida y vuelta JPEG de siempre. Antes se esperaba

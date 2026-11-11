@@ -30,7 +30,9 @@ from utils import updateSymlink
 from Dataset.constants import class_data, dataset_whitelist, dataset_blacklist, llvip_annotation_path, llvip_images_path, llvip_yolo_dataset_path, llvip_sets_paths
 from Dataset.constants import images_folder_name, labels_folder_name, visible_folder_name, lwir_folder_name
 from Dataset.th_equalization import th_equalization, rgb_equalization
-from Dataset.LLVIP.llvip_distortion import is_distortion_tag, apply_distortion, write_manifest, verify_dataset
+from Dataset.LLVIP.llvip_distortion import is_distortion_tag, warped_modality, apply_distortion, write_manifest, verify_dataset
+from Dataset.LLVIP.llvip_distortion import MODALITIES as DISTORTION_MODALITIES
+assert set(DISTORTION_MODALITIES) == {lwir_folder_name, visible_folder_name}
 # from .check_dataset import checkImageLabelPairs
 
 from utils import log, bcolors
@@ -186,9 +188,10 @@ def processLineImages(data_set_name, rgb_eq, thermal_eq, distortion_correct, rel
             img = cv.imread(root_image_path)
 
         # Inyección de desalineamiento (campaña de robustez, HANDOFF_llvip_distortion_campaign.md):
-        # SOLO el térmico, ANTES de la ecualización (mismo orden que el pipeline de KAIST) y
-        # SOLO si el valor es un tag registrado (nunca truthiness: True/False = flujo clásico).
-        if 'lwir' in data_type and is_distortion_tag(distortion_correct):
+        # SOLO la modalidad del nivel (el térmico en dist75, el visible en dist75vis), ANTES de la
+        # ecualización (mismo orden que el pipeline de KAIST) y SOLO si el valor es un tag
+        # registrado (nunca truthiness: True/False = flujo clásico).
+        if is_distortion_tag(distortion_correct) and data_type == warped_modality(distortion_correct):
             img = apply_distortion(img, file_name, distortion_correct)
 
         # EEHA (2026-10-18): two-pass equalization applied HERE (base generation); process_image no longer equalizes.
