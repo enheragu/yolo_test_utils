@@ -11,7 +11,7 @@ requests
 scipy
 scikit-learn
 scikit-image
-curvelets
+curvelets==0.0.6a0
 mplcursors
 tabulate
 p-tqdm
