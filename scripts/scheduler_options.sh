@@ -190,13 +190,14 @@ function eeha_print_execution_table() {
 }
 
 function eeha_update_current_cache() {
-    echo "Update arvc@10.1.60.87 remote cache data"
-    ssh arvc@10.1.60.87 'source ~/eeha/venv/bin/activate; cd ~/eeha/yolo_test_utils/ && python src/GUI/dataset_manager.py;'
+    [ -z "$EEHA_REMOTE" ] && { echo "Set EEHA_REMOTE=user@host first"; return 1; }
+    echo "Update $EEHA_REMOTE remote cache data"
+    ssh $EEHA_REMOTE 'source ~/eeha/venv/bin/activate; cd ~/eeha/yolo_test_utils/ && python src/GUI/dataset_manager.py;'
     source $EEHA_SCHEDULER_SCRIPT_PATH/../../venv/bin/activate
     echo "Update local cache data"
     (cd $EEHA_SCHEDULER_SCRIPT_PATH/.. && python src/GUI/dataset_manager.py)
     echo "Retrieve remote cache data"
-    (cd ~/.cache && scp -r arvc@10.1.60.87:/home/arvc/.cache/eeha_gui_cache .)
+    (cd ~/.cache && scp -r $EEHA_REMOTE:/home/arvc/.cache/eeha_gui_cache .)
 }
 
 function rsync_cache() {
