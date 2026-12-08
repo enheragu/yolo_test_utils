@@ -194,6 +194,6 @@ cython_debug/
 # Local agent/editor settings and render outputs written to the repo root
 .claude/
 .vscode/
-/CLAUDE.md
+CLAUDE.md
 /*.pdf
 /*.tex
