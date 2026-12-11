@@ -22,6 +22,7 @@ import contextlib
 import numpy as np
 
 from config.paths import home
+from utils.predictions_io import read_predictions_bytes, predictions_md5
 
 COCO_GT_PATH = os.getenv('EEHA_COCO_GT', os.path.join(home, 'eeha', 'coco_gt'))
 SIDECAR = 'coco_eval.json'
@@ -85,20 +86,19 @@ def ap50_from_store(store):
 
 def evaluate(folder, images, instances, gt_dir=COCO_GT_PATH, zero_validation=False):
     """COCO result of the validation stored in folder, or None if its test set has no ground truth here or the
-    folder has no predictions.json. The YOLO validator saves no predictions.json when there is no detection at
-    all: with zero_validation (a complete validation with every metric at exactly 0) the result is then 0."""
+    folder has no predictions.json (or .json.gz). The YOLO validator saves no predictions.json when there is no
+    detection at all: with zero_validation (a complete validation with every metric at exactly 0) the result is 0."""
     name = gt_sets(gt_dir).get((images, instances))
-    pred_file = os.path.join(folder, 'predictions.json')
     if name is None:
         return None
-    if not os.path.exists(pred_file):
+    raw = read_predictions_bytes(folder)
+    if raw is None:
         if not zero_validation:
             return None
         return {'evaluator': EVALUATOR, 'gt_set': name, 'gt_images': images, 'gt_instances': instances,
                 'predictions_md5': None, 'n_predictions': 0, 'AP50': 0.0, 'AP75': 0.0, 'AP50-95': 0.0,
                 'AP50_maxdets300': 0.0, 'note': 'no predictions saved: validation without detections',
                 'created': time.strftime('%Y-%m-%d %H:%M:%S')}
-    raw = open(pred_file, 'rb').read()
     preds = json.loads(raw)
     return {'evaluator': EVALUATOR, 'gt_set': name, 'gt_images': images, 'gt_instances': instances,
             'predictions_md5': hashlib.md5(raw).hexdigest(), 'n_predictions': len(preds),
@@ -121,10 +121,8 @@ def coco_eval_for(folder, images, instances, write=True, zero_validation=False):
     when the folder has no coco_eval.json and write is set. None when it cannot be evaluated (no ground truth or
     no predictions)."""
     result = read_sidecar(folder)
-    pred_file = os.path.join(folder, 'predictions.json')
     if result is not None and (result.get('gt_images'), result.get('gt_instances')) == (images, instances):
-        md5 = hashlib.md5(open(pred_file, 'rb').read()).hexdigest() if os.path.exists(pred_file) else None
-        if md5 == result.get('predictions_md5'):
+        if predictions_md5(folder) == result.get('predictions_md5'):
             return result
     fresh = evaluate(folder, images, instances, zero_validation=zero_validation)
     if fresh is not None and result is None and write:
