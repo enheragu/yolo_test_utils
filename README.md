@@ -176,3 +176,14 @@ Scripts that can be executed are (see first section about how to run the utiliti
 - [ ] `src/Dataset/rgb_thermal_mix.py`: taking that dataset already exists in YOLO format, perform the different fusion methods requested.
 
 > Please check input options for each individual case.
+
+## License
+
+Copyright (C) 2023-2026 Enrique Heredia-Aguado.
+
+This repository is distributed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). Its training
+and validation code runs on a [modified version](https://github.com/enheragu/ultralytics_yolov8) of
+[Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics), which uses the same license. The code taken from
+other projects, with its source and license, is listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The KAIST and LLVIP datasets are not part of this repository and keep the terms of their authors.

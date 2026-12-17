@@ -5,51 +5,14 @@
 """
 
 
-import math
 import numpy as np
 import inspect
 
 from utils import log, bcolors
 from GUI.gui_config import should_cache_data
 
-# Extracted from https://github.com/Cartucho/mAP/blob/3605865a350859e60c7b711838d09c4e0012c774/main.py#L80
-def log_average_miss_rate(mr, fppi):
-    """
-        log-average miss rate:
-            Calculated by averaging miss rates at 9 evenly spaced FPPI points
-            between 10e-2 and 10e0, in log-space.
-
-        output:
-                lamr | log-average miss rate
-
-        references:
-            [1] Dollar, Piotr, et al. "Pedestrian Detection: An Evaluation of the
-            State of the Art." Pattern Analysis and Machine Intelligence, IEEE
-            Transactions on 34.4 (2012): 743 - 761.
-    """
-    # if there were no detections of that class
-    if mr.size == 0:
-        return 0
-
-    fppi_tmp = np.insert(fppi, 0, -1.0)
-    mr_tmp = np.insert(mr, 0, 1.0)
-
-    # Use 9 evenly spaced reference points in log-space
-    ref = np.logspace(-2.0, 0.0, num = 9)
-    result = np.zeros(ref.shape)
-    for i, ref_i in enumerate(ref):
-        # will always find at least 1 index, since min(ref) = 0.01 and min(fppi_tmp) = -1.0
-        j = np.argwhere(fppi_tmp <= ref_i).flatten()
-        if j.size:
-            result[i] = mr_tmp[j[-1]]
-
-    # log(0) is undefined, so we use the np.maximum(1e-10, ref)
-    lamr = math.exp(np.mean(np.log(np.maximum(1e-10, ref))))
-
-    return lamr
-
-
-# Version from https://github.com/Tencent/ObjectDetection-OneStageDet/blob/master/brambox/boxes/statistics/mr_fppi.py
+# Adapted from the lamr function of brambox 1.1.0 (EAVISE, MIT license), https://gitlab.com/EAVISE/brambox,
+# brambox/boxes/statistics/mr_fppi.py. Changes: zeros are clipped to 1e-10 before the logarithm. See THIRD_PARTY_NOTICES.md
 def compute_lamr(miss_rate, fppi, num_of_samples=9):
     import scipy.interpolate  
     """ Compute the log average miss-rate from a given MR-FPPI curve.
