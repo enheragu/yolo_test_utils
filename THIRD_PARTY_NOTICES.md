@@ -5,8 +5,7 @@
 ## Ultralytics YOLOv8
 
 - Used in: the submodule `ultralitics_yolov8`, a modified version of YOLOv8, and the model and training configurations
-  of `yolo_config`, which are based on those of Ultralytics. The submodule has its own third-party notices, with the
-  CFT and ICAFusion blocks used by `yoloCh4_middle_cft_v1.yaml` and `yoloCh4_middle_icafusion_v1.yaml`.
+  of `yolo_config`, which are based on those of Ultralytics.
 - Source: https://github.com/ultralytics/ultralytics
 - License: AGPL-3.0 (see `LICENSE`)
 

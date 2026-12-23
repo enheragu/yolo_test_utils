@@ -1,8 +1,6 @@
 
 #!/usr/bin/env bash
 
-export NTFY_TOPIC="eeha_training_test_battery"
-
 ## Path of current file
 SOURCE=${BASH_SOURCE[0]}
 while [ -L "$SOURCE" ]; do # resolve $SOURCE until the file is no longer a symlink
@@ -13,6 +11,14 @@ done
 export EEHA_SCHEDULER_SCRIPTFILE_PATH=$SOURCE
 export EEHA_SCHEDULER_SCRIPT_PATH=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 
+# Local settings of this machine (NTFY_TOPIC...), in a .env file at the root of the repository that git ignores.
+# Read here, and not from ~/.bashrc, so that they also reach the schedulers launched from cron or tmux.
+if [ -f "$EEHA_SCHEDULER_SCRIPT_PATH/../.env" ]; then
+    set -a
+    source "$EEHA_SCHEDULER_SCRIPT_PATH/../.env"
+    set +a
+fi
+
 function eeha_env(){
     source $EEHA_SCHEDULER_SCRIPT_PATH/../../venv/bin/activate
 }
@@ -20,7 +26,7 @@ function eeha_env(){
 function eeha_device0_scheduler() {
     # export EEHA_ACTIVE_TEST_TIMETABLE='15:30-06:00'
     # Propagate options ti child
-    tmux new-session -d -s "scheduler_eeha_0" "export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;  
+    tmux new-session -d -s "scheduler_eeha_0" "export NTFY_TOPIC=$NTFY_TOPIC; export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;  
                                                export EEHA_ACTIVE_TEST_TIMETABLE=$EEHA_ACTIVE_TEST_TIMETABLE; 
                                                export EEHA_TRAIN_DEVICE=0; 
                                                source $EEHA_SCHEDULER_SCRIPTFILE_PATH; 
@@ -28,7 +34,7 @@ function eeha_device0_scheduler() {
 }
 
 function eeha_device1_scheduler() {
-    tmux new-session -d -s "scheduler_eeha_1" "export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;  
+    tmux new-session -d -s "scheduler_eeha_1" "export NTFY_TOPIC=$NTFY_TOPIC; export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;  
                                                export EEHA_ACTIVE_TEST_TIMETABLE=$EEHA_ACTIVE_TEST_TIMETABLE; 
                                                export EEHA_TRAIN_DEVICE=1; 
                                                source $EEHA_SCHEDULER_SCRIPTFILE_PATH; 
@@ -122,7 +128,7 @@ function eeha_keep_scheduler_session() {
         echo "Session $session already exists. Attach with: tmux attach -t $session"
         return 0
     fi
-    tmux new-session -d -s "$session" "export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;
+    tmux new-session -d -s "$session" "export NTFY_TOPIC=$NTFY_TOPIC; export EEHA_TRAIN_DEVICE_TAG=$EEHA_TRAIN_DEVICE_TAG;
                                        export EEHA_TRAIN_DEVICE=$EEHA_TRAIN_DEVICE;
                                        export EEHA_ACTIVE_TEST_TIMETABLE=$EEHA_ACTIVE_TEST_TIMETABLE;
                                        source $EEHA_SCHEDULER_SCRIPTFILE_PATH;

@@ -1,8 +1,6 @@
 
 #!/usr/bin/env bash
 
-export NTFY_TOPIC="eeha_training_test_battery"
-
 ## Path of current file
 SOURCE=${BASH_SOURCE[0]}
 while [ -L "$SOURCE" ]; do # resolve $SOURCE until the file is no longer a symlink

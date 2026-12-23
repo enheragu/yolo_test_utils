@@ -9,7 +9,7 @@ while [ -L "$SOURCE" ]; do # resolve $SOURCE until the file is no longer a symli
 done
 SCRIPT_PATH=$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )
 
-export NTFY_TOPIC="eeha_training_test_battery"
+# NTFY_TOPIC (ntfy.sh topic of the notifications) is taken from the environment
 
 
 # source $SCRIPT_PATH/train_val.sh -c 'night' 'day' -o 'hsvt' 'vths' 'vt' 'visible' 'lwir' 'rgbt' -m 'yolov8x.pt' -rm 'train' --pretrained True
@@ -68,12 +68,13 @@ done
 
 
 battery_test_finished() {
+    [ -z "$NTFY_TOPIC" ] && return 0
     curl \
     -d "Finished execution of all test cases." \
     -H "Title: ¡Execution finished!" \
     -H "Priority: default" \
     -H "Tags: +1,partying_face" \
-    ntfy.sh/eeha_training_test_battery
+    "ntfy.sh/$NTFY_TOPIC"
 }
 
 battery_test_finished

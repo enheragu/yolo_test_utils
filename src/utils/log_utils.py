@@ -133,7 +133,7 @@ def log(msg = "", color = bcolors.OKCYAN):
 
     
 def log_ntfy(msg, success = True, title = None, tags = None):
-    if 'NTFY_TOPIC' in os.environ:
+    if os.getenv('NTFY_TOPIC'):  # unset or empty: no notifications
         finish_ok = False
         import requests
         topic = os.getenv('NTFY_TOPIC')
